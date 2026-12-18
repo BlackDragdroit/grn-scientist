@@ -4,11 +4,14 @@ Target length: 3 minutes. Rehearse at about 17:15, then record the backup video.
 
 ## Setup (before going on stage)
 
-Two windows side by side: the UI (browser, full screen) and a terminal.
+The browser full screen on the animated view, and a terminal beside it (or on a second screen).
 
 ```powershell
-uv run streamlit run gene_agent/ui.py
+uv run python scripts/serve_live.py
 ```
+
+Open http://localhost:8600 and press F11. Fallback view if the page misbehaves:
+`uv run streamlit run gene_agent/ui.py` (http://localhost:8501). Both follow the newest log.
 
 Check: `uv run python scripts/smoke_claude.py` prints OK (API key and network work).
 Have the fallback ready: `runs/review-seed3.jsonl` (seed 3, held, 16 credits).
@@ -19,11 +22,14 @@ Have the fallback ready: `runs/review-seed3.jsonl` (seed 3, held, 16 credits).
 uv run python -m gene_agent.run --seed 3 --pace 1.5
 ```
 
-The UI follows the newest log (#19). If the API or Wi-Fi fails:
+If the API or Wi-Fi fails:
 
 ```powershell
-uv run python scripts/replay.py runs/review-seed3.jsonl --interval 2
+uv run python scripts/replay.py runs/review-seed3.jsonl --interval 3
 ```
+
+Keys on the animated view: `L` light mode (if the projector washes out dark colors),
+`Space` pause, arrow keys step.
 
 ## What to say
 
@@ -40,8 +46,9 @@ uv run python scripts/replay.py runs/review-seed3.jsonl --interval 2
    Point out the misses: it doesn't flail, it asks the planner. The planner tests every
    candidate on 20 networks sampled from the agent's beliefs. The agent then confirms the top
    pick with a cheap 2-credit experiment before spending 3 credits on the real intervention.
-3. **The ending (30 s).** The intervention is applied, then released, and the switch stays
-   flipped. Show the g0/g1 bars: before, during, after release.
+3. **The ending (30 s).** Point at the cell. It starts sick red. The intervention clamps g2
+   high, the cell tips green partway through the clamp, then the clamp is released and it stays
+   green: "HELD". The g0/g1 bars show the same thing in numbers.
 4. **The reveal (20 s).** The graph switches to graded view by itself. On seed 3 the edge that
    matters, g2 represses g0, is green (correct). The red arrows out of g2 are downstream effects
    it counted as direct edges; it never needed to resolve them to flip the switch. It never
