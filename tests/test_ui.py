@@ -8,10 +8,13 @@ from pathlib import Path
 import pytest
 
 from gene_agent.ui import (
+    belief_edges,
     close_figures,
+    experiment_overlay,
     graph_edges,
     headline,
     intervention_bars,
+    learned_pairs,
     list_run_logs,
     load_log,
     parse_baseline,
@@ -211,3 +214,44 @@ def test_importing_ui_does_not_need_streamlit_session():
     from gene_agent import ui
     assert hasattr(ui, "prepare_view")
     assert len(ui.layout_positions()) == 12
+
+
+def test_belief_view_hides_confident_absences_and_uses_sign_colors():
+    P = [[[0.0, 0.0, 1.0] for _ in range(12)] for _ in range(12)]
+    P[0][2] = [0.9, 0.05, 0.05]   # g2 activates g0
+    P[1][3] = [0.05, 0.9, 0.05]   # g3 represses g1
+    P[4][5] = [0.1, 0.1, 0.8]     # confident absence, hidden
+    graph = belief_edges(P)
+    kinds = {(e["i"], e["j"], e["sign"], e["color"]) for e in graph["edges"]}
+    assert (0, 2, 1, "#4c78a8") in kinds
+    assert (1, 3, -1, "#e67e22") in kinds
+    assert not any(e["i"] == 4 and e["j"] == 5 for e in graph["edges"])
+    assert all(e["color"] not in {"#2ca02c", "#d62728"} for e in graph["edges"])
+
+
+def test_overlay_marks_clamp_moves_and_learned_edges():
+    names = [f"g{i}" for i in range(12)]
+    before = [3.0, 0.2, 1.0, 1.0, 2.5, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    after = [0.4, 3.1, 1.0, 1.0, 2.5, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    P0 = [[[0.1, 0.1, 0.8] for _ in range(12)] for _ in range(12)]
+    P1 = [[[0.1, 0.1, 0.8] for _ in range(12)] for _ in range(12)]
+    P1[0][6] = [0.05, 0.9, 0.05]
+    steps = [
+        {"step": 1, "action": "measure_steady_state", "cost": 1,
+         "result": {"values": dict(zip(names, before))}, "edge_posterior": P0},
+        {"step": 2, "action": "clamp_zero", "args": {"node": "g6"}, "cost": 2,
+         "reasoning": "g6 may drive g0",
+         "result": {"values": dict(zip(names, after))}, "edge_posterior": P1},
+    ]
+    overlay = experiment_overlay(steps, 1, names)
+    assert overlay["clamps"] == [(6, "zero")]
+    assert overlay["moved"][0] == -1 and overlay["moved"][1] == 1
+    assert (0, 6) in overlay["learned"]
+    assert "clamp_zero(g6)" in overlay["caption"]
+    assert learned_pairs(P1, P0) == {(0, 6)}
+    view = prepare_view([
+        {"kind": "run_start", "nodes": names, "credits": 20},
+        *[{"kind": "step", **s} for s in steps],
+    ], step_index=1)
+    figs = render_figures(view)
+    close_figures(figs)

@@ -7,6 +7,7 @@ compact rows [[i, j, p_act, p_rep, p_none], ...] from the build-plan log sketch.
 
 from __future__ import annotations
 
+import html
 import json
 import time
 from pathlib import Path
@@ -18,6 +19,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import networkx as nx
 import numpy as np
+
+from gene_agent.sim import SIGMA
 
 N_NODES = 12
 BUDGET = 20
@@ -31,6 +34,8 @@ COLOR_MISSED = "#9e9e9e"
 COLOR_NEUTRAL = "#4c78a8"
 COLOR_TARGET = "#f2c14e"
 COLOR_NODE = "#d9d9d9"
+COLOR_ACT = "#4c78a8"   # belief view: activation. Not green/red, those mean right/wrong.
+COLOR_REP = "#e67e22"   # belief view: repression
 
 
 def list_run_logs(runs_dir: Path | str = RUNS_DIR) -> list[Path]:
@@ -231,7 +236,240 @@ def graph_edges(
         "truth_available": truth_available,
         "posterior_available": P is not None,
         "n": n,
+        "view": "graded",
     }
+
+
+def belief_edges(posterior: Any, n: int = N_NODES) -> dict[str, Any]:
+    """Agent's own most-likely edges. Blue = activation, orange = repression.
+
+    Edges with P(none) > 0.8 are hidden. Opacity is the posterior of the drawn sign.
+    """
+    P = parse_posterior(posterior, n)
+    edges: list[dict[str, Any]] = []
+    if P is not None:
+        for i in range(n):
+            for j in range(n):
+                if i == j or float(P[i, j, 2]) > 0.8:
+                    continue
+                sign = int(SIGNS[int(np.argmax(P[i, j]))])
+                if sign == 0:
+                    continue
+                edges.append({
+                    "i": i, "j": j, "sign": sign,
+                    "color": COLOR_ACT if sign > 0 else COLOR_REP,
+                    "kind": "belief",
+                    "opacity": _opacity(P, i, j, sign),
+                })
+    return {
+        "edges": edges,
+        "truth_available": False,
+        "posterior_available": P is not None,
+        "n": n,
+        "view": "belief",
+    }
+
+
+def learned_pairs(posterior: Any, previous: Any, n: int = N_NODES) -> set[tuple[int, int]]:
+    """Edges whose posterior moved by more than 0.2 on any hypothesis since the last step."""
+    P = parse_posterior(posterior, n)
+    prev = parse_posterior(previous, n)
+    if P is None or prev is None:
+        return set()
+    out: set[tuple[int, int]] = set()
+    for i in range(n):
+        for j in range(n):
+            if i != j and float(np.max(np.abs(P[i, j] - prev[i, j]))) > 0.2:
+                out.add((i, j))
+    return out
+
+
+def _node_index(token: Any, names: list[str]) -> int | None:
+    if isinstance(token, bool) or token is None:
+        return None
+    if isinstance(token, (int, np.integer)):
+        i = int(token)
+        return i if 0 <= i < len(names) else None
+    text = str(token)
+    if text in names:
+        return names.index(text)
+    if text.startswith("g") and text[1:].isdigit():
+        i = int(text[1:])
+        return i if 0 <= i < len(names) else None
+    return None
+
+
+def _clamp_pairs(raw: Any, names: list[str]) -> list[tuple[int, str]]:
+    out: list[tuple[int, str]] = []
+    if not isinstance(raw, list):
+        return out
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        idx = _node_index(item.get("node"), names)
+        mode = str(item.get("mode") or "")
+        if idx is not None and mode in {"zero", "high"}:
+            out.append((idx, mode))
+    return out
+
+
+def _baseline_before(steps: list[dict[str, Any]], step_index: int,
+                     names: list[str]) -> np.ndarray | None:
+    reads = []
+    for step in steps[:step_index]:
+        if step.get("action") != "measure_steady_state":
+            continue
+        result = step.get("result")
+        if not isinstance(result, dict):
+            continue
+        vals = _as_signal_list(result.get("values"), names, len(names))
+        if vals is not None:
+            reads.append(vals)
+    if not reads:
+        return None
+    return np.mean(np.asarray(reads, dtype=float), axis=0)
+
+
+def _step_values(step: dict[str, Any], names: list[str]) -> list[float] | None:
+    result = step.get("result")
+    if not isinstance(result, dict):
+        return None
+    for key in ("values", "final_values", "released_after", "after"):
+        vals = _as_signal_list(result.get(key), names, len(names))
+        if vals is not None:
+            return vals
+    return None
+
+
+def experiment_overlay(
+    steps: list[dict[str, Any]],
+    step_index: int,
+    names: list[str],
+) -> dict[str, Any]:
+    """What this step is testing: clamps, moves, onset order, and the caption."""
+    n = len(names)
+    empty = {
+        "clamps": [], "outlined": [], "moved": {}, "onset": {},
+        "testing": [], "learned": set(), "caption": "", "detail": "",
+    }
+    if not steps or step_index < 0 or step_index >= len(steps):
+        return empty
+    step = steps[step_index]
+    action = str(step.get("action") or "")
+    args = step.get("args") if isinstance(step.get("args"), dict) else {}
+    result = step.get("result") if isinstance(step.get("result"), dict) else {}
+    clamps: list[tuple[int, str]] = []
+    outlined: list[int] = []
+
+    if action == "clamp_zero":
+        idx = _node_index(args.get("node"), names)
+        if idx is not None:
+            clamps.append((idx, "zero"))
+    elif action == "clamp_high":
+        idx = _node_index(args.get("node"), names)
+        if idx is not None:
+            clamps.append((idx, "high"))
+    elif action == "time_series":
+        idx = _node_index(args.get("node"), names)
+        mode = str(args.get("mode") or "zero")
+        if idx is not None:
+            clamps.append((idx, mode if mode in {"zero", "high"} else "zero"))
+    elif action == "double":
+        for node_key, mode_key in (("node_a", "mode_a"), ("node_b", "mode_b")):
+            idx = _node_index(args.get(node_key), names)
+            mode = str(args.get(mode_key) or "")
+            if idx is not None and mode in {"zero", "high"}:
+                clamps.append((idx, mode))
+    elif action in {"simulate_intervention", "apply_intervention"}:
+        clamps = _clamp_pairs(args.get("clamps"), names)
+        outlined = [i for i, _ in clamps]
+    elif action == "plan_intervention":
+        top = result.get("top") if isinstance(result.get("top"), list) else []
+        if top and isinstance(top[0], dict):
+            outlined = [i for i, _ in _clamp_pairs(top[0].get("clamps"), names)]
+
+    testing: list[tuple[int, int]] = []
+    P = parse_posterior(step.get("edge_posterior"), n)
+    if P is not None:
+        for src, _mode in clamps:
+            for i in range(n):
+                if i == src:
+                    continue
+                p_none = float(P[i, src, 2])
+                if 0.2 <= p_none <= 0.8:
+                    testing.append((i, src))  # i is regulated by src
+
+    moved: dict[int, int] = {}
+    baseline = _baseline_before(steps, step_index, names)
+    values = _step_values(step, names)
+    held = {i for i, _ in clamps}
+    if baseline is not None and values is not None and action != "measure_steady_state":
+        for i, (v, b) in enumerate(zip(values, baseline)):
+            if i in held:
+                continue
+            delta = float(v) - float(b)
+            if abs(delta) > 3 * SIGMA:
+                moved[i] = 1 if delta > 0 else -1
+
+    onset: dict[int, int] = {}
+    if action == "time_series":
+        order = result.get("response_order")
+        if isinstance(order, list):
+            rank = 1
+            for name in order:
+                idx = _node_index(name, names)
+                if idx is None or idx in held:
+                    continue
+                onset[idx] = rank
+                rank += 1
+
+    prev = steps[step_index - 1].get("edge_posterior") if step_index > 0 else None
+    learned = learned_pairs(step.get("edge_posterior"), prev, n)
+
+    step_no = step.get("step", step_index + 1)
+    cost = step.get("cost")
+    cost_txt = "" if cost is None else f" · {cost} credits"
+    arg_txt = _caption_args(action, args, result)
+    caption = f"Step {step_no} · {action}{arg_txt}{cost_txt}"
+    detail = _step_reasoning(step)
+    if action == "simulate_intervention" and result.get("success_fraction") is not None:
+        detail = (detail + "  " if detail else "") + f"success_fraction {result['success_fraction']}"
+    if action == "apply_intervention" and isinstance(result.get("success"), bool):
+        held_txt = "yes" if result["success"] else "no"
+        detail = (detail + "  " if detail else "") + f"held {held_txt}"
+
+    return {
+        "clamps": clamps,
+        "outlined": outlined,
+        "moved": moved,
+        "onset": onset,
+        "testing": testing,
+        "learned": learned,
+        "caption": caption,
+        "detail": detail,
+    }
+
+
+def _caption_args(action: str, args: dict[str, Any], result: dict[str, Any]) -> str:
+    if action in {"clamp_zero", "clamp_high", "time_series"} and args.get("node"):
+        extra = f"({args['node']}"
+        if action == "time_series" and args.get("mode"):
+            extra += f", {args['mode']}"
+        return extra + ")"
+    if action == "double":
+        return f"({args.get('node_a')}, {args.get('node_b')})"
+    clamps = args.get("clamps")
+    if isinstance(clamps, list) and clamps:
+        bits = [f"{c.get('mode')}({c.get('node')})" for c in clamps if isinstance(c, dict)]
+        return "(" + ", ".join(bits) + ")"
+    if action == "plan_intervention":
+        top = result.get("top") if isinstance(result.get("top"), list) else []
+        if top and isinstance(top[0], dict):
+            bits = [f"{c.get('mode')}({c.get('node')})"
+                    for c in (top[0].get("clamps") or []) if isinstance(c, dict)]
+            if bits:
+                return " top " + ", ".join(bits)
+    return ""
 
 
 def layout_positions(n: int = N_NODES) -> dict[int, tuple[float, float]]:
@@ -245,28 +483,48 @@ def draw_network_figure(
     graph: dict[str, Any],
     names: list[str] | None = None,
     targets: tuple[int, ...] = TARGET_IDX,
+    overlay: dict[str, Any] | None = None,
 ) -> plt.Figure:
     n = int(graph.get("n") or N_NODES)
     names = names or [f"g{i}" for i in range(n)]
+    overlay = overlay or {}
     pos = layout_positions(n)
     fig, ax = plt.subplots(figsize=(6.4, 5.6))
     G = nx.DiGraph()
     G.add_nodes_from(range(n))
     node_colors = [COLOR_TARGET if i in targets else COLOR_NODE for i in range(n)]
+    clamp_mode = {int(i): mode for i, mode in overlay.get("clamps") or []}
+    outlined = {int(i) for i in overlay.get("outlined") or []}
+    edgecolors = []
+    linewidths = []
+    for i in range(n):
+        if i in clamp_mode:
+            edgecolors.append("#1a1a1a" if clamp_mode[i] == "zero" else "#f1c40f")
+            linewidths.append(3.6)
+        elif i in outlined:
+            edgecolors.append("#6c3483")
+            linewidths.append(3.2)
+        else:
+            edgecolors.append("#333333")
+            linewidths.append(1.0)
     nx.draw_networkx_nodes(
         G, pos, ax=ax, node_color=node_colors, node_size=720,
-        edgecolors="#333333", linewidths=1.0,
+        edgecolors=edgecolors, linewidths=linewidths,
     )
-    nx.draw_networkx_labels(G, pos, ax=ax, labels={i: names[i] for i in range(n)}, font_size=9)
+    nx.draw_networkx_labels(G, pos, ax=ax, labels={i: names[i] for i in range(n)}, font_size=10)
 
+    learned = set(overlay.get("learned") or [])
     # Draw missed/gray first so correct/wrong sit on top.
-    order = {"missed": 0, "inferred": 1, "wrong": 2, "correct": 3}
+    order = {"missed": 0, "inferred": 1, "belief": 1, "wrong": 2, "correct": 3}
+    drawn = set()
     for edge in sorted(graph.get("edges") or [], key=lambda e: order.get(e["kind"], 1)):
         j, i = int(edge["j"]), int(edge["i"])  # j regulates i
+        drawn.add((i, j))
+        fresh = (i, j) in learned
         nx.draw_networkx_edges(
             G, pos, ax=ax, edgelist=[(j, i)],
             edge_color=[edge["color"]],
-            width=2.0,
+            width=3.6 if fresh else 2.0,
             alpha=float(edge["opacity"]),
             arrows=True,
             arrowsize=14,
@@ -274,6 +532,36 @@ def draw_network_figure(
             min_source_margin=12,
             min_target_margin=12,
         )
+        if fresh:
+            x = (pos[j][0] + pos[i][0]) / 2
+            y = (pos[j][1] + pos[i][1]) / 2
+            ax.text(x, y, "new", fontsize=8, color="#333333", ha="center", va="center")
+
+    for i, src in overlay.get("testing") or []:
+        if (int(i), int(src)) in drawn:
+            continue
+        nx.draw_networkx_edges(
+            G, pos, ax=ax, edgelist=[(int(src), int(i))],
+            edge_color=["#7f8c8d"],
+            width=1.6,
+            alpha=0.9,
+            style="dashed",
+            arrows=True,
+            arrowsize=12,
+            connectionstyle="arc3,rad=0.08",
+            min_source_margin=12,
+            min_target_margin=12,
+        )
+
+    for i, direction in (overlay.get("moved") or {}).items():
+        x, y = pos[int(i)]
+        mark = "▲" if int(direction) > 0 else "▼"
+        ax.text(x + 0.08, y + 0.08, mark, fontsize=11, color="#1a1a1a", ha="left", va="bottom")
+    for i, rank in (overlay.get("onset") or {}).items():
+        x, y = pos[int(i)]
+        ax.text(x - 0.08, y + 0.08, str(rank), fontsize=10, color="#1a5276",
+                ha="right", va="bottom", fontweight="bold")
+
     ax.set_axis_off()
     fig.tight_layout()
     return fig
@@ -600,11 +888,10 @@ def prepare_view(
     step = selected_step(steps, step_index)
     names = node_names(start)
     n = len(names)
-    graph = graph_edges(
-        None if step is None else step.get("edge_posterior"),
-        start.get("true_edges"),
-        n=n,
-    )
+    posterior = None if step is None else step.get("edge_posterior")
+    graph = graph_edges(posterior, start.get("true_edges"), n=n)
+    beliefs = belief_edges(posterior, n=n)
+    overlay = experiment_overlay(steps, step_index if steps else 0, names)
     head = headline(parts)
     bars = intervention_bars(steps, start, upto=step_index if steps else None)
     return {
@@ -616,6 +903,8 @@ def prepare_view(
         "names": names,
         "headline": head,
         "graph": graph,
+        "beliefs": beliefs,
+        "overlay": overlay,
         "reasoning": reasoning_stream(steps),
         "bars": bars,
         "finished": head["finished"],
@@ -625,7 +914,9 @@ def prepare_view(
 def render_figures(view: dict[str, Any]) -> dict[str, Any]:
     """Build matplotlib figures for the graph, F1 plot, and intervention bars."""
     figs = {
-        "network": draw_network_figure(view["graph"], view["names"]),
+        "network": draw_network_figure(view["graph"], view["names"], overlay=view.get("overlay")),
+        "beliefs": draw_network_figure(view.get("beliefs") or view["graph"], view["names"],
+                                       overlay=view.get("overlay")),
         "f1": draw_f1_figure(view["steps"], view["start"]),
         "targets": draw_target_figure(view["bars"]),
         "intervention": draw_intervention_figure(view["bars"]),
@@ -688,14 +979,27 @@ def main() -> None:
     steps = parts["steps"]
     finished = parts["end"] is not None
 
+    view_key = f"view-{choice}"
+    reveal_key = f"revealed-{choice}"
+    if view_key not in st.session_state:
+        st.session_state[view_key] = "Graded" if finished else "Belief"
+    if finished and not st.session_state.get(reveal_key):
+        # Reveal: what it believed, then the truth.
+        st.session_state[view_key] = "Graded"
+        st.session_state[reveal_key] = True
+    view_mode = st.sidebar.radio("Network view", ["Belief", "Graded"], key=view_key)
+
     if len(steps) > 1:
         max_i = len(steps) - 1
         slider_key = f"step-{choice}"
-        # Follow the newest step while a live run is still writing.
-        if (auto and not finished) or slider_key not in st.session_state:
+        count_key = f"nsteps-{choice}"
+        # Jump to the newest step when the log grows. Dragging back holds until then.
+        grew = st.session_state.get(count_key) != len(steps)
+        if slider_key not in st.session_state or (auto and grew):
             st.session_state[slider_key] = max_i
         else:
             st.session_state[slider_key] = min(int(st.session_state[slider_key]), max_i)
+        st.session_state[count_key] = len(steps)
         step_index = st.slider("Step", min_value=0, max_value=max_i, key=slider_key)
     elif len(steps) == 1:
         step_index = 0
@@ -718,20 +1022,34 @@ def main() -> None:
     c4.metric("Seconds", _fmt(head["seconds"]))
 
     st.subheader("Network")
-    graph = view["graph"]
-    if not graph["truth_available"]:
-        st.caption("Truth is unavailable: drawing inferred edges only, in a neutral color. "
-                   "Gold nodes are g0 / g1.")
-    elif not graph["posterior_available"]:
-        st.caption("No edge posterior on this step; opacity is full. "
-                   "Green = matches truth, red = wrong, gray = true edge not found. "
-                   "Gold nodes are g0 / g1.")
+    overlay = view.get("overlay") or {}
+    if overlay.get("caption"):
+        st.markdown(f"**{overlay['caption']}**")
+    if overlay.get("detail"):
+        st.markdown(
+            f"<p style='font-size:1.2rem; line-height:1.35'>{html.escape(str(overlay['detail']))}</p>",
+            unsafe_allow_html=True,
+        )
+    if view_mode == "Belief":
+        graph = view.get("beliefs") or view["graph"]
+        st.caption("Belief view: blue = activation, orange = repression. "
+                   "Opacity = posterior of that sign. Edges with P(none) > 0.8 are hidden. "
+                   "Gold nodes are g0 / g1. A dark ring is clamp_zero, a bright ring is clamp_high.")
     else:
-        st.caption("Green = matches truth, red = wrong, gray = true edge not found. "
-                   "Opacity = posterior of the drawn sign. Gold nodes are g0 / g1.")
-    if not graph["posterior_available"] and not graph["truth_available"]:
-        st.caption("No edge posterior on this step; the graph shows nodes only.")
-    fig_net = draw_network_figure(graph, view["names"])
+        graph = view["graph"]
+        if not graph["truth_available"]:
+            st.caption("Truth is unavailable: drawing inferred edges only, in a neutral color. "
+                       "Gold nodes are g0 / g1.")
+        elif not graph["posterior_available"]:
+            st.caption("No edge posterior on this step; opacity is full. "
+                       "Green = matches truth, red = wrong, gray = true edge not found. "
+                       "Gold nodes are g0 / g1.")
+        else:
+            st.caption("Green = matches truth, red = wrong, gray = true edge not found. "
+                       "Opacity = posterior of the drawn sign. Gold nodes are g0 / g1.")
+        if not graph["posterior_available"] and not graph["truth_available"]:
+            st.caption("No edge posterior on this step; the graph shows nodes only.")
+    fig_net = draw_network_figure(graph, view["names"], overlay=overlay)
     st.pyplot(fig_net, clear_figure=True, width="stretch")
     plt.close(fig_net)
 
