@@ -48,8 +48,8 @@ UI panels 4 → 3 → 2 (never the graph) → race baseline → relevance weight
 
 Two coding agents work in this checkout at the same time.
 
-- **Grok (Cursor) is the builder.** It writes the product: everything in `gene_agent/`,
-  `scripts/fake_log.py`, and its own tests in `tests/` (outside `tests/acceptance/`).
+- **Grok (Cursor) is the builder.** It writes the product: everything in `gene_agent/` and `web/`,
+  `scripts/fake_log.py`, `scripts/replay.py`, `scripts/serve_live.py`, and its own tests in `tests/` (outside `tests/acceptance/`).
 - **Claude (Claude Code) is the controller.** It does not edit `gene_agent/`. It owns
   `tests/acceptance/`, `scripts/bench_policy.py`, `scripts/eval_live.py`, `docs/` and this file, reviews every Grok commit, and sends
   feedback and extensions as issues.
