@@ -499,24 +499,21 @@ def _register_belief_tools() -> None:
                 "note": "Higher score = more disagreement among networks still consistent with "
                         "the experiments, weighted toward paths into the target nodes, per credit."}
 
-    def simulate_intervention(state: State, clamps: list[dict[str, str]] | None = None) -> Any:
+    def plan_intervention(state: State) -> dict[str, Any]:
         from gene_agent import plan
-        P = infer.posterior(state.history, state.n_nodes)
-        if clamps:
-            bad = _validate_clamps(state, clamps)
-            if bad:
-                return bad
-            chosen = {_idx(c["node"]): MODES[c["mode"]] for c in clamps}
-            return plan.evaluate(P, state.rng, chosen)
-        ranked = plan.score_interventions(P, state.rng)
+        ranked = plan.rank_interventions(infer.posterior(state.history, state.n_nodes), state.rng)
         state.phase = "planning"
         return {
-            "best": ranked[0],
-            "alternatives": ranked[1:5],
-            "note": ("best is the intervention that reaches the target state and holds after "
-                     "release on the largest fraction of networks sampled from current beliefs. "
-                     "Call apply_intervention with those clamps to test it on the real system."),
+            "top": ranked[:5],
+            "note": ("Ranked by the share of sampled networks that reach the target state and "
+                     "hold after release, then by fewer clamps, then by margin (g1 - g0 after "
+                     "release). Test the top entry with simulate_intervention, then apply it."),
         }
+
+    def simulate_intervention(state: State, clamps: list[dict[str, str]]) -> Any:
+        from gene_agent import plan
+        chosen = {_idx(c["node"]): MODES[c["mode"]] for c in clamps}
+        return plan.evaluate(infer.posterior(state.history, state.n_nodes), state.rng, chosen)
 
     register(Tool(
         name="get_beliefs",
@@ -534,20 +531,27 @@ def _register_belief_tools() -> None:
         fn=score_candidates,
     ))
     register(Tool(
+        name="plan_intervention",
+        description=("Search single clamps and pairs on non-target nodes and return the top "
+                     "interventions ranked by how often they reach the target state and hold "
+                     "after release, across networks sampled from current beliefs. Free."),
+        properties={},
+        fn=plan_intervention,
+    ))
+    register(Tool(
         name="simulate_intervention",
-        description=("Predict whether an intervention would move the system to the target state "
-                     "and hold after release, using networks sampled from current beliefs. Pass "
-                     "clamps to score one candidate, or omit them to get the best intervention "
-                     "found by searching singles and pairs. Free. Does not touch the real system."),
+        description=("Predict whether one intervention (1-2 clamps) would move the system to the "
+                     "target state and hold after release, on networks sampled from current "
+                     "beliefs. Free. Does not touch the real system."),
         properties={"clamps": {
             "type": "array", "minItems": 1, "maxItems": MAX_INTERVENTION_SIZE,
             "items": {"type": "object",
                       "properties": {"node": NODE_SCHEMA, "mode": MODE_SCHEMA},
                       "required": ["node", "mode"], "additionalProperties": False},
         }},
+        required=("clamps",),
         fn=simulate_intervention,
-        validate=lambda state, clamps=None, **_: (
-            None if not clamps else _validate_clamps(state, clamps)),
+        validate=_validate_clamps,
     ))
 
 

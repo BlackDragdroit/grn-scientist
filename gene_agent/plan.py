@@ -1,8 +1,8 @@
 """Intervention planning under uncertainty: robust across sampled networks, transient-release test.
 
 Candidates are single clamps and pairs on non-target nodes. Each is simulated on networks
-drawn from the posterior (nominal parameters). Score = fraction that reach the target basin
-and stay there after the clamps are released. Ties go to the smaller intervention.
+drawn from the posterior (nominal parameters). Rank by the fraction that reach the target
+basin and stay there after release, then by fewer clamps, then by mean (g1 - g0) after release.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ N_SAMPLES = 20
 MODES = (("zero", 0.0), ("high", sim.X_MAX))
 
 
-def candidates(n: int = 12) -> list[dict[int, float]]:
+def candidate_clamps(n: int = 12) -> list[dict[int, float]]:
     nodes = list(range(2, n))
     out: list[dict[int, float]] = []
     for j in nodes:
@@ -40,14 +40,15 @@ def _in_target_rows(X: np.ndarray) -> np.ndarray:
     return (X[:, 1] > 2 * X[:, 0]) & ((X[:, 1] - X[:, 0]) > 6 * sim.SIGMA)
 
 
-def score_interventions(P: np.ndarray, rng: np.random.Generator,
-                        k: int = N_SAMPLES) -> list[dict[str, Any]]:
-    """Rank interventions by success rate across k sampled networks, then by set size."""
+def rank_interventions(P: np.ndarray, rng: np.random.Generator,
+                       k: int = N_SAMPLES) -> list[dict[str, Any]]:
+    """Rank interventions. Never empty: if nothing succeeds, margin still orders the list."""
     P = np.asarray(P, float)
     n = P.shape[0]
-    cands = candidates(n)
+    cands = candidate_clamps(n)
     samples = sample_networks(P, rng, k)
     hits = np.zeros(len(cands))
+    margin = np.zeros(len(cands))
     for W in samples:
         net = sim.nominal_network(W)
         x0 = sim.fault_state(net)
@@ -55,24 +56,24 @@ def score_interventions(P: np.ndarray, rng: np.random.Generator,
         after = sim.steady_state_batch(net, X0, cands)
         released = sim.steady_state_batch(net, after, [None] * len(cands))
         hits += _in_target_rows(released)
-    rates = hits / k
+        margin += released[:, 1] - released[:, 0]
     ranked = []
-    for clamps, rate in zip(cands, rates):
+    for clamps, hit, mar in zip(cands, hits, margin):
         ranked.append({
             "clamps": _label(clamps),
-            "size": len(clamps),
-            "success_rate": round(float(rate), 3),
+            "success_fraction": round(float(hit / k), 3),
+            "margin": round(float(mar / k), 3),
         })
-    ranked.sort(key=lambda r: (-r["success_rate"], r["size"]))
+    ranked.sort(key=lambda r: (-r["success_fraction"], len(r["clamps"]), -r["margin"]))
     return ranked
 
 
 def evaluate(P: np.ndarray, rng: np.random.Generator, clamps: dict[int, float],
              k: int = N_SAMPLES) -> dict[str, Any]:
-    """Success rate of one clamp set across sampled networks, with one example trajectory."""
-    P = np.asarray(P, float)
-    samples = sample_networks(P, rng, k)
+    """Success fraction and margin of one clamp set across sampled networks."""
+    samples = sample_networks(np.asarray(P, float), rng, k)
     wins = 0
+    margins = []
     example = None
     for W in samples:
         net = sim.nominal_network(W)
@@ -81,19 +82,21 @@ def evaluate(P: np.ndarray, rng: np.random.Generator, clamps: dict[int, float],
         released = sim.steady_state(net, after)
         ok = bool(sim.in_target(released))
         wins += ok
-        if example is None or (ok and not example["success"]):
+        margins.append(float(released[1] - released[0]))
+        if example is None or (ok and not example["held"]):
             example = {
                 "before": [round(float(v), 2) for v in before],
                 "after": [round(float(v), 2) for v in after],
                 "released_after": [round(float(v), 2) for v in released],
-                "success": ok,
+                "held": ok,
             }
     return {
         "clamps": _label(clamps),
-        "success_rate": round(wins / k, 3),
+        "success_fraction": round(wins / k, 3),
+        "margin": round(float(np.mean(margins)), 3),
         "n_networks": k,
         "example": example,
         "note": ("Predicted on networks sampled from the current beliefs, not the hidden system. "
-                 "success_rate is the fraction that reach the target state and stay there after "
+                 "success_fraction is the share that reach the target state and stay there after "
                  "the clamps are released."),
     }
