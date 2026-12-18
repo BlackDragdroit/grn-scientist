@@ -499,6 +499,25 @@ def _register_belief_tools() -> None:
                 "note": "Higher score = more disagreement among networks still consistent with "
                         "the experiments, weighted toward paths into the target nodes, per credit."}
 
+    def simulate_intervention(state: State, clamps: list[dict[str, str]] | None = None) -> Any:
+        from gene_agent import plan
+        P = infer.posterior(state.history, state.n_nodes)
+        if clamps:
+            bad = _validate_clamps(state, clamps)
+            if bad:
+                return bad
+            chosen = {_idx(c["node"]): MODES[c["mode"]] for c in clamps}
+            return plan.evaluate(P, state.rng, chosen)
+        ranked = plan.score_interventions(P, state.rng)
+        state.phase = "planning"
+        return {
+            "best": ranked[0],
+            "alternatives": ranked[1:5],
+            "note": ("best is the intervention that reaches the target state and holds after "
+                     "release on the largest fraction of networks sampled from current beliefs. "
+                     "Call apply_intervention with those clamps to test it on the real system."),
+        }
+
     register(Tool(
         name="get_beliefs",
         description=("Current beliefs about the network from experiments so far: the most likely "
@@ -513,6 +532,22 @@ def _register_belief_tools() -> None:
                      "next experiment."),
         properties={},
         fn=score_candidates,
+    ))
+    register(Tool(
+        name="simulate_intervention",
+        description=("Predict whether an intervention would move the system to the target state "
+                     "and hold after release, using networks sampled from current beliefs. Pass "
+                     "clamps to score one candidate, or omit them to get the best intervention "
+                     "found by searching singles and pairs. Free. Does not touch the real system."),
+        properties={"clamps": {
+            "type": "array", "minItems": 1, "maxItems": MAX_INTERVENTION_SIZE,
+            "items": {"type": "object",
+                      "properties": {"node": NODE_SCHEMA, "mode": MODE_SCHEMA},
+                      "required": ["node", "mode"], "additionalProperties": False},
+        }},
+        fn=simulate_intervention,
+        validate=lambda state, clamps=None, **_: (
+            None if not clamps else _validate_clamps(state, clamps)),
     ))
 
 

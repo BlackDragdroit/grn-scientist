@@ -20,6 +20,7 @@ X_MAX = 4.0             # clamp_high level; natural levels sit in roughly [0, 3.
 SIGMA = 0.2             # measurement noise sd, ~5% of the dynamic range. Import, never redefine.
 DEAD_TIME = 1.0         # time before a perturbation takes effect in a time series
 DT = 0.02               # Euler step (gamma * DT << 1 keeps x >= 0)
+BATCH_DT = 0.04         # batched Euler: ~2x fewer steps, still matches steady_state within 1e-3
 TOL = 1e-4              # steady state when max|dx/dt| < TOL
 CHECK_EVERY = 25        # Euler steps between convergence checks
 MAX_STEPS = 10_000      # step cap per steady_state call (t = 200)
@@ -46,6 +47,17 @@ class Network:
             self._cache["terms"] = ((W == 1).astype(float), (W == -1).astype(float), Kn, nh)
         return self._cache["terms"]
 
+    def edges(self) -> tuple[np.ndarray, ...]:
+        """Stacked edge arrays (i, j, sign, K, n_hill) for the sparse batched rhs."""
+        if "edges" not in self._cache:
+            W = np.asarray(self.W)
+            ii, jj = np.nonzero(W)
+            self._cache["edges"] = (
+                ii.astype(int), jj.astype(int), W[ii, jj].astype(int),
+                np.asarray(self.K, float)[ii, jj], np.asarray(self.n_hill, float)[ii, jj],
+            )
+        return self._cache["edges"]
+
 
 # --- dynamics ----------------------------------------------------------------------------
 
@@ -68,15 +80,37 @@ def _clamp_arrays(n: int, clamps: dict[int, float] | None) -> tuple[np.ndarray, 
 
 def steady_state(net: Network, x0, clamps: dict[int, float] | None = None) -> np.ndarray:
     """Noise-free: integrate from x0 with clamped nodes held until max|dx/dt| < TOL."""
-    return steady_state_batch(net, np.asarray(x0, float)[None, :], [clamps])[0]
+    act, rep, Kn, nh = net.terms()
+    free, level = _clamp_arrays(net.n_nodes, clamps)
+    x = np.asarray(x0, float) * free + level
+    step = DT * free
+    for _ in range(MAX_STEPS // CHECK_EVERY):
+        for _ in range(CHECK_EVERY):
+            dx = _rhs(x, act, rep, Kn, nh, net.beta, net.gamma)
+            x = x + step * dx
+        if np.max(np.abs(dx * free)) < TOL:
+            break
+    return x
+
+
+def _rhs_edges(x: np.ndarray, edges, beta, gamma) -> np.ndarray:
+    """dx/dt for x of shape (C, n). Hill terms are vectorised over edges; products stay sparse."""
+    ii, jj, sign, K, nh = edges
+    xj = np.maximum(x[:, jj], 0.0)
+    h = xj ** nh / (K ** nh + xj ** nh)
+    term = np.where(sign > 0, h, 1.0 - h)
+    prod = np.ones_like(x)
+    for e in range(ii.shape[0]):
+        prod[:, ii[e]] *= term[:, e]
+    return beta * prod - gamma * x
 
 
 def steady_state_batch(net: Network, X0, clamps_list: list[dict[int, float] | None]) -> np.ndarray:
     """steady_state for many initial conditions / clamp sets of one network at once.
 
-    X0: (C, n). Returns (C, n). Stops when every row has max|dx/dt| < TOL (or the step cap).
+    X0: (C, n). Returns (C, n). Each row stops independently at max|dx/dt| < TOL.
     """
-    act, rep, Kn, nh = net.terms()
+    edges = net.edges()
     X0 = np.asarray(X0, float)
     C, n = X0.shape
     free = np.ones((C, n))
@@ -86,14 +120,19 @@ def steady_state_batch(net: Network, X0, clamps_list: list[dict[int, float] | No
             free[c, int(i)] = 0.0
             level[c, int(i)] = float(v)
     x = X0 * free + level
-    step = DT * free
-    dx = np.zeros_like(x)
-    for _ in range(MAX_STEPS // CHECK_EVERY):
-        for _ in range(CHECK_EVERY):
-            dx = _rhs(x, act, rep, Kn, nh, net.beta, net.gamma)
-            x = x + step * dx
-        if np.max(np.abs(dx * free)) < TOL:
+    step = BATCH_DT * free
+    active = np.arange(C)
+    max_checks = int(MAX_STEPS * DT / BATCH_DT) // CHECK_EVERY
+    for _ in range(max_checks):
+        if active.size == 0:
             break
+        xa, stepa, freea = x[active], step[active], free[active]
+        dx_a = np.zeros_like(xa)
+        for _ in range(CHECK_EVERY):
+            dx_a = _rhs_edges(xa, edges, net.beta, net.gamma)
+            xa = np.maximum(xa + stepa * dx_a, 0.0)
+        x[active] = xa
+        active = active[np.max(np.abs(dx_a * freea), axis=1) >= TOL]
     return x
 
 
