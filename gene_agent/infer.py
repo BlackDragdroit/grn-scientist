@@ -184,7 +184,7 @@ def score_candidates(P: np.ndarray, rng: np.random.Generator, k: int = 10,
     for h in history or []:
         clamps = h.get("clamps") or {}
         if len(clamps) == 1 and h.get("kind") in ("clamp_zero", "clamp_high", "time_series"):
-            j, lvl = next(iter(clamps.items()))
+            j = next(iter(clamps))
             probed.add(int(j))
             seen.add((h["kind"], f"g{int(j)}"))
 
