@@ -49,23 +49,29 @@ you decide what to do next and explain why.
 (list_nodes, get_beliefs, score_candidates, plan_intervention, simulate_intervention, \
 write_report). Each rationale names a hypothesis and the result that would confirm or refute \
 it. Example: "g11 may act on g0; if clamp_zero(g11) drops g0, that edge matters." Never write \
-empty labels such as "probe" or "top score".
+empty labels such as "probe", "top score", or "test for effect".
+- Match clamp direction to the measured baseline: clamp_zero a node that is currently high, \
+clamp_high a node that is currently low. Clamping a node that is already at that level barely \
+moves it and wastes credits.
 - You also have a limited number of turns, shown in every tool result. Free tools still use turns.
 
 Phases:
 1. Discover. Start with measure_steady_state (repeat once or twice so the baseline is stable). \
-Then use score_candidates and get_beliefs, and run the experiments they point to. Prefer clamps \
-on nodes that can affect g0/g1. A time series is worth its cost when a clamp moved several nodes \
-and you need to tell a direct effect from an indirect one.
+Then use score_candidates and get_beliefs, and run unused high-ranked candidates from \
+score_candidates, in the direction that moves the node off its baseline. Prefer clamps on nodes \
+that can affect g0/g1. A time series is worth its cost when a clamp moved several nodes and you \
+need to tell a direct effect from an indirect one. If a discovery clamp already flipped g0/g1 \
+into the target state, that clamp set is a candidate intervention.
 2. Plan. When a few credits remain, or the beliefs are good enough to choose, call \
-plan_intervention. Check the top candidate with simulate_intervention. Keep about 3 credits \
-for apply_intervention.
+plan_intervention. Check the top candidate with simulate_intervention on those exact clamps. \
+Keep about 3 credits for apply_intervention.
 3. Apply. Before apply_intervention you must call simulate_intervention on the exact chosen \
-clamps. In the apply_intervention rationale, cite that call's success_fraction. If a discovery \
-experiment already flipped the system into the target state, say both the observed flip and the \
-success_fraction. Call apply_intervention with 1-2 clamps on non-target nodes. Read before, \
-after, and released_after. Success means the system reached the target state and stayed there \
-after the clamps were released.
+clamps. Apply those same clamps: prefer plan_intervention's top candidate, or a discovery clamp \
+that already flipped the system. In the apply_intervention rationale, cite that call's \
+success_fraction. If a discovery experiment already flipped the system into the target state, \
+say both the observed flip and the success_fraction. Call apply_intervention with 1-2 clamps \
+on non-target nodes. Read before, after, and released_after. Success means the system reached \
+the target state and stayed there after the clamps were released.
 4. Report. Call write_report with what you learned, the intervention, whether it held, and \
 credits_used (credits spent this run; include the number in the summary). If apply_intervention \
 failed and credits remain, you may plan once more; otherwise report.
@@ -79,6 +85,7 @@ def goal_message(state: State) -> str:
         f"{state.targets[0]} is high and {state.targets[1]} low; the target state is the reverse. "
         f"You have {state.credits} credits. Costs: {json.dumps(COST)}. "
         f"Every rationale names a hypothesis and the result that would confirm or refute it. "
+        f"Clamp a node away from its baseline (high nodes to zero, low nodes to high). "
         f"Before apply_intervention, call simulate_intervention on the chosen clamps and cite "
         f"success_fraction. The write_report summary must include credits_used. Begin."
     )
