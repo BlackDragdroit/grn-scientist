@@ -44,7 +44,7 @@ def f1_global(W_est, W_true) -> float:
 def decision_nodes(W_true, targets: Iterable[int]) -> set[int]:
     """Target nodes plus every node with a directed path into one of them in the true graph."""
     W = np.asarray(W_true)
-    found = set(int(t) for t in targets)
+    found = {int(t) for t in targets}
     frontier = list(found)
     while frontier:
         i = frontier.pop()
