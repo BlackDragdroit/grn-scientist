@@ -20,3 +20,11 @@ recordings/
 Thumbs.db
 .vscode/
 .idea/
+
+# demo recording scratch (#26): raw frames and the headless browser profile
+assets/demo/frames/
+assets/demo/edge-profile/
+assets/demo/check/
+assets/demo/*-raw.mp4
+assets/demo/frames.txt
+assets/demo/debug_pause.py
