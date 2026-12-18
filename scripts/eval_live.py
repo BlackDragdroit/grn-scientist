@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 
 from gene_agent.agent import run_agent
 from gene_agent.log import EventLog
+from gene_agent.run import naive_baseline, true_edges
 from gene_agent.tools import BUDGET, State
 
 
@@ -30,7 +31,8 @@ def main() -> None:
         state = State(seed=seed)
         log = EventLog(f"runs/eval-{seed}.jsonl", run_id=f"eval-{seed}")
         log.start(seed=seed, model=a.model, credits=state.credits, nodes=state.nodes,
-                  targets=list(state.targets))
+                  targets=list(state.targets), true_edges=true_edges(state.net.W),
+                  baseline=naive_baseline(seed, state.credits))
         summary = run_agent(state, log, model=a.model, echo=False)
         steps = log.steps
         applied = [s for s in steps if s["action"] == "apply_intervention"
