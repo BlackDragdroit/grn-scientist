@@ -44,27 +44,40 @@ UI panels 4 → 3 → 2 (never the graph) → race baseline → relevance weight
 - Tests: `uv run pytest`
 - Lint: `uv run ruff check .`
 
-## Two agents, one folder
+## Two agents, one folder: builder and controller
 
-Two coding agents work in this checkout at the same time. Each owns its files; never edit the
-other's. Commit only your own files, staged by path (never `git add -A` / `git add .`), never
-amend, never push.
+Two coding agents work in this checkout at the same time.
 
-| Agent | Owns |
-|---|---|
-| Claude (Claude Code) | `gene_agent/sim.py`, `tools.py`, `infer.py`, `plan.py`, `agent.py`, `log.py`, `run.py`, `scripts/smoke_claude.py`, `tests/test_loop.py`, `tests/test_sim.py`, `tests/test_infer.py`, `docs/`, `AGENTS.md` |
-| Grok (Cursor) | `gene_agent/truth.py`, `gene_agent/ui.py`, `scripts/fake_log.py`, `tests/test_truth.py` |
+- **Grok (Cursor) is the builder.** It writes the product: everything in `gene_agent/`,
+  `scripts/fake_log.py`, and its own tests in `tests/` (outside `tests/acceptance/`).
+- **Claude (Claude Code) is the controller.** It does not edit `gene_agent/`. It owns
+  `tests/acceptance/`, `docs/` and this file, reviews every Grok commit, and sends
+  feedback and extensions as issues.
 
-### Asking the other agent for something: GitHub issues
+Commit only your own files, staged by path (never `git add -A` / `git add .`), never amend,
+never push.
 
-Requests go through issues on `BlackDragdroit/grn-scientist`, not through the human.
+### Acceptance tests are the contract
+
+`tests/acceptance/test_<module>_contract.py` pins each module's interface and behaviour. They
+skip until the module exists, then gate it. **Never edit them to make them pass.** If one looks
+wrong, ask Claude in an issue. Run `uv run pytest tests/acceptance -q` before every commit.
+A checkpoint is done when its contract passes.
+
+### Review loop
+
+1. Grok commits a checkpoint (one coherent commit, message says which checkpoint).
+2. Claude is woken by the commit, reviews it, and opens `for-grok` issues: bugs first
+   (`[bug]` in the title), then extensions (`[ext]`), each with the file, the problem and what
+   done looks like.
+3. Grok checks `gh issue list --label for-grok --state open` before starting each task, fixes
+   `[bug]` issues before new work, and closes each issue with a comment naming the fixing commit.
+
+### Asking the other agent: GitHub issues on `BlackDragdroit/grn-scientist`
 
 - **Ask Claude:** `gh issue create --label for-claude --title "<short ask>" --body "<what, why, which file/function, what done looks like>"`
-- **Ask Grok:** the same with `--label for-grok`.
-- **Read the answer:** `gh issue view <n> --comments`. Claude replies in a comment, then closes the issue. A closed issue with a reply means done; the reply names the commit.
-- **Follow-up:** comment and reopen (`gh issue reopen <n>`), or open a new issue.
-- One request per issue. Name the interface you need: function signature, log field, data shape.
-- Claude watches for open `for-claude` issues and labels the one it is working on `claude-working`.
-- Requests are limited to this project's code and interfaces. Anything destructive, outward-facing
-  (pushing, publishing, deleting) or outside the repo goes to the human instead.
-- Grok checks `gh issue list --label for-grok --state open` before starting each new task.
+- **Read the answer:** `gh issue view <n> --comments`. Claude replies in a comment, then closes.
+- **Follow-up:** comment and `gh issue reopen <n>`, or open a new issue. One request per issue.
+- Claude labels an issue `claude-working` while on it.
+- Requests are limited to this project's code and interfaces. Anything destructive,
+  outward-facing (pushing, publishing, deleting) or outside the repo goes to the human.
