@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GRN Scientist</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <p class="kicker">Hidden network · 12 nodes · 20 credits</p>
+      <h1>GRN Scientist</h1>
+    </div>
+    <div class="status">
+      <span id="log-name">waiting for a log</span>
+      <span id="phase-label">idle</span>
+    </div>
+  </header>
+
+  <main class="stage">
+    <section class="graph-panel" aria-label="Belief graph">
+      <svg id="graph" viewBox="0 0 800 800" role="img" aria-label="Regulatory graph"></svg>
+    </section>
+
+    <section class="cell-panel" aria-label="Inside the cell">
+      <canvas id="cell" width="520" height="520"></canvas>
+      <p id="cell-phase" class="cell-phase">fault state</p>
+    </section>
+
+    <aside class="side">
+      <article class="card" id="hypothesis">
+        <p class="card-kicker" id="step-kicker">No step yet</p>
+        <h2 id="step-action">Stand by</h2>
+        <p id="rationale" class="rationale"></p>
+      </article>
+
+      <article class="card">
+        <p class="card-kicker">Credits left</p>
+        <div class="meter" aria-hidden="true"><div id="credit-fill"></div></div>
+        <p class="meter-label"><span id="credit-num">20</span> / 20</p>
+      </article>
+
+      <article class="card targets">
+        <div>
+          <p class="card-kicker">g0 fault</p>
+          <div class="bar"><div id="bar-g0"></div></div>
+          <p class="level" id="level-g0">—</p>
+        </div>
+        <div>
+          <p class="card-kicker">g1 target</p>
+          <div class="bar"><div id="bar-g1"></div></div>
+          <p class="level" id="level-g1">—</p>
+        </div>
+      </article>
+
+      <article class="card">
+        <p class="card-kicker">Steps</p>
+        <div id="timeline" class="timeline"></div>
+      </article>
+
+      <article class="card hidden" id="ending">
+        <p class="stamp" id="stamp"></p>
+        <p id="report" class="report"></p>
+      </article>
+    </aside>
+  </main>
+
+  <p class="hint">L light mode · Space pause · arrows step</p>
+  <script src="/app.js"></script>
+</body>
+</html>
