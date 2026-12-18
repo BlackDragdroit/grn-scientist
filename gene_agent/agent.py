@@ -56,22 +56,26 @@ moves it and wastes credits.
 - You also have a limited number of turns, shown in every tool result. Free tools still use turns.
 
 Phases:
-1. Discover. Start with measure_steady_state (repeat once or twice so the baseline is stable). \
-Then use score_candidates and get_beliefs, and run unused high-ranked candidates from \
-score_candidates, in the direction that moves the node off its baseline. Prefer clamps on nodes \
-that can affect g0/g1. A time series is worth its cost when a clamp moved several nodes and you \
-need to tell a direct effect from an indirect one. If a discovery clamp already flipped g0/g1 \
-into the target state, that clamp set is a candidate intervention.
-2. Plan. When a few credits remain, or the beliefs are good enough to choose, call \
-plan_intervention. Check the top candidate with simulate_intervention on those exact clamps. \
-Keep about 3 credits for apply_intervention.
-3. Apply. Before apply_intervention you must call simulate_intervention on the exact chosen \
-clamps. Apply those same clamps: prefer plan_intervention's top candidate, or a discovery clamp \
-that already flipped the system. In the apply_intervention rationale, cite that call's \
-success_fraction. If a discovery experiment already flipped the system into the target state, \
-say both the observed flip and the success_fraction. Call apply_intervention with 1-2 clamps \
-on non-target nodes. Read before, after, and released_after. Success means the system reached \
-the target state and stayed there after the clamps were released.
+1. Discover. Start with measure_steady_state (repeat once so the baseline is stable). Then use \
+score_candidates and get_beliefs, and run unused high-ranked candidates from score_candidates, \
+in the direction that moves the node off its baseline. Prefer clamps on nodes that can affect \
+g0/g1. Do not use double during discovery: it costs 3 credits. A double is only for testing a \
+2-clamp candidate that plan_intervention returned. A time series is worth its cost when a clamp \
+moved several nodes and you need to tell a direct effect from an indirect one. If a discovery \
+clamp already flipped g0/g1 into the target state, that clamp set is a candidate intervention. \
+Stop discovery while at least 7 credits remain.
+2. Plan. Call plan_intervention. Then confirm: run the top single-clamp candidates as real clamp \
+experiments, 2 credits each, until one result has in_target_state_while_clamped true (g0 low, \
+g1 high). A clamp that showed the target state while held is the intervention to apply. Check \
+that clamp set with simulate_intervention and cite its success_fraction. If none of the \
+candidates flips and the remaining credits only cover apply_intervention, apply the best \
+simulated set and say that no flip was observed.
+3. Apply. Apply only a clamp set that was observed to flip, unless no candidate flipped and \
+credits only allow the apply. Before apply_intervention you must call simulate_intervention on \
+the exact chosen clamps. In the apply_intervention rationale, cite that call's success_fraction \
+and the observed flip when there was one. Call apply_intervention with 1-2 clamps on non-target \
+nodes. Read before, after, and released_after. Success means the system reached the target \
+state and stayed there after the clamps were released.
 4. Report. Call write_report with what you learned, the intervention, whether it held, and \
 credits_used (credits spent this run; include the number in the summary). If apply_intervention \
 failed and credits remain, you may plan once more; otherwise report.
