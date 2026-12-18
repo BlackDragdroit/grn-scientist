@@ -61,6 +61,8 @@ def test_measure_then_clamp_reports_moves_and_history(state):
     assert isinstance(out.content["moved_vs_baseline"], dict)
     assert [h["kind"] for h in state.history] == ["measure", "clamp_zero"]
     assert state.history[1]["clamps"] == {j: 0.0} and state.history[1]["values"].shape == (12,)
+    assert out.content["in_target_state_while_clamped"] is bool(
+        sim.in_target(state.history[1]["values"]))
     json.dumps(out.content)
 
 
@@ -68,7 +70,9 @@ def test_time_series_is_compact(state):
     out = run_tool(state, "time_series", {"node": "g2", "mode": "zero", "duration": 10})
     assert out.cost == COST["time_series"]
     c = out.content
-    assert set(c) >= {"onset", "change", "response_order", "final_values"}
+    assert set(c) >= {"onset", "change", "response_order", "final_values",
+                      "in_target_state_while_clamped"}
+    assert c["in_target_state_while_clamped"] is bool(sim.in_target(state.history[0]["values"]))
     assert c["onset"]["g2"] == 0.0 and set(c["change"]) == set(c["response_order"])
     order = [c["onset"][n] for n in c["response_order"]]
     assert order == sorted(order)

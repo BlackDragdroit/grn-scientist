@@ -242,6 +242,12 @@ def _baseline(state: State) -> tuple[np.ndarray, int] | None:
     return (np.mean(reads, axis=0), len(reads)) if reads else None
 
 
+def _in_target_while_clamped(x: np.ndarray) -> bool:
+    """Target basin on the noisy readout. Same rule as sim.in_target (the 6*SIGMA gap
+    is the safety margin so a noisy near-miss is not called a flip)."""
+    return sim.in_target(x)
+
+
 def _moved(state: State, x: np.ndarray, sd: float,
            held: set[int] | None = None) -> dict[str, float] | None:
     """Nodes that moved clearly beyond noise relative to the measured baseline (signed change)."""
@@ -267,12 +273,19 @@ def _steady_experiment(state: State, kind: str, clamps: dict[int, float]) -> dic
         summary = f"{label}: values recorded (no baseline measured yet)"
     else:
         summary = f"{label}: moved {moved or 'nothing beyond noise'}"
-    state.history.append({"kind": kind, "clamps": clamps, "values": x,
-                          "values_sd": sim.SIGMA, "summary": summary})
+    flipped = _in_target_while_clamped(x) if clamps else False
+    if clamps:
+        summary = f"{summary}; in_target_state_while_clamped={flipped}"
+    rec: dict[str, Any] = {"kind": kind, "clamps": clamps, "values": x,
+                           "values_sd": sim.SIGMA, "summary": summary}
+    if clamps:
+        rec["in_target_state_while_clamped"] = flipped
+    state.history.append(rec)
     out: dict[str, Any] = {"experiment": label, "values": dict(zip(state.nodes, _round(x)))}
     if clamps:
         out["moved_vs_baseline"] = (moved if moved is not None
                                     else "no baseline yet: run measure_steady_state to compare")
+        out["in_target_state_while_clamped"] = flipped
     return out
 
 
@@ -330,10 +343,13 @@ def _time_series(state: State, node: str, mode: str,
 
     label = f"time_series {_label(clamps)} for {float(duration):g}"
     order = ", ".join(f"{n}({changed[n]:+.2f} @ {onset[n]})" for n in responders)
+    flipped = _in_target_while_clamped(end)
     state.history.append({
         "kind": "time_series", "clamps": clamps, "values": end,
         "values_sd": sim.SIGMA / np.sqrt(TS_TAIL), "pre": pre, "onset": onset,
-        "summary": f"{label}: responders in order {order or 'none'}",
+        "in_target_state_while_clamped": flipped,
+        "summary": f"{label}: responders in order {order or 'none'}; "
+                   f"in_target_state_while_clamped={flipped}",
     })
     return {
         "experiment": label,
@@ -342,6 +358,7 @@ def _time_series(state: State, node: str, mode: str,
         "change": changed,
         "response_order": responders,
         "final_values": dict(zip(state.nodes, _round(end))),
+        "in_target_state_while_clamped": flipped,
         "note": ("onset = time after the perturbation takes effect until the node clearly "
                  "moves (null = did not move; the clamped node is 0). change = final minus "
                  "pre-perturbation level. Direct targets of the clamped node move first; nodes "
@@ -502,13 +519,17 @@ def _register_belief_tools() -> None:
 
     def plan_intervention(state: State) -> dict[str, Any]:
         from gene_agent import plan
-        ranked = plan.rank_interventions(infer.posterior(state.history, state.n_nodes), state.rng)
+        ranked = plan.rank_interventions(infer.posterior(state.history, state.n_nodes), state.rng,
+                                         history=state.history)
         state.phase = "planning"
         return {
             "top": ranked[:5],
-            "note": ("Ranked by the share of sampled networks that reach the target state and "
-                     "hold after release, then by fewer clamps, then by margin (g1 - g0 after "
-                     "release). Test the top entry with simulate_intervention, then apply it."),
+            "note": ("Clamp sets already observed in the target state while held rank first "
+                     "(evidence names the experiment). A clamp set whose apply_intervention "
+                     "failed ranks last. Otherwise ranked by the share of sampled networks that "
+                     "reach the target state and hold after release, then by fewer clamps, then "
+                     "by margin (g1 - g0 after release). Test the top entry with "
+                     "simulate_intervention, then apply it."),
         }
 
     def simulate_intervention(state: State, clamps: list[dict[str, str]]) -> Any:
