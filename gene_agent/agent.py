@@ -1,1 +1,157 @@
-"""The LLM loop: credit limit and MAX_TURNS limit, compact history summary."""
+"""The LLM loop on the Anthropic Messages API.
+
+Two independent limits: credits bound experiments (enforced in tools.py), MAX_TURNS bounds
+LLM calls. Free tools still use turns, so the turn cap is what stops a free-tool loop.
+
+Decisions:
+- One tool call per turn (`disable_parallel_tool_use`), so the credit count and the log
+  never desync from what the agent saw.
+- The history is append-only: assistant content goes back unchanged (thinking blocks
+  included, which Sonnet 5.5 requires). Each tool result is kept compact instead.
+- The LLM does no arithmetic; it decides and explains.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from typing import Any
+
+import anthropic
+
+from gene_agent.log import EventLog
+from gene_agent.tools import COST, State, run_tool, tool_schemas
+
+DEFAULT_MODEL = "claude-sonnet-5-5"
+MAX_TURNS = 50
+# Models that accept the server-side refusal fallback ("default" routes by refusal category).
+FALLBACK_MODELS = {"claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-fable-5-1"}
+
+SYSTEM_PROMPT = """\
+You are an autonomous scientist. A hidden dynamical system of interacting nodes is stuck in a \
+fault state. Your job: work out enough of its signed, directed regulatory structure to plan the \
+smallest intervention that moves it into the target state, apply it, and confirm it holds.
+
+How you work:
+- Every experiment costs credits from a fixed budget, and the budget is too small to probe every \
+node. Spend credits where the remaining uncertainty would change which intervention you choose, \
+not to map the whole network. Edges on paths into the target nodes matter; edges elsewhere \
+do not.
+- Each experiment starts from a fresh system in the fault state. Nothing carries over.
+- Never do arithmetic or statistics yourself. The tools compute beliefs, scores and simulations; \
+you decide what to do next and explain why.
+- Call one tool per turn, and fill in its rationale field: one or two sentences on why this \
+is the most useful next step.
+- You also have a limited number of turns, shown in every tool result. Free tools still use turns.
+- When you are done, call write_report.
+"""
+
+
+def goal_message(state: State) -> str:
+    return (
+        f"The system has {state.n_nodes} nodes ({state.nodes[0]}..{state.nodes[-1]}). "
+        f"The target nodes are {', '.join(state.targets)}: in the fault state "
+        f"{state.targets[0]} is high and {state.targets[1]} low; the target state is the reverse. "
+        f"You have {state.credits} credits. Costs: {json.dumps(COST)}. Begin."
+    )
+
+
+def run_agent(
+    state: State,
+    log: EventLog,
+    model: str | None = None,
+    max_turns: int | None = None,
+    effort: str | None = None,
+    client: anthropic.Anthropic | None = None,
+    echo: bool = True,
+) -> dict[str, Any]:
+    model = model or os.getenv("AGENT_MODEL", DEFAULT_MODEL)
+    max_turns = max_turns or int(os.getenv("MAX_TURNS", str(MAX_TURNS)))
+    effort = effort or os.getenv("AGENT_EFFORT", "medium")
+    client = client or anthropic.Anthropic()
+
+    extra: dict[str, Any] = {}
+    if model in FALLBACK_MODELS:
+        extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+
+    messages: list[dict[str, Any]] = [{"role": "user", "content": goal_message(state)}]
+    turns, step, stop = 0, 0, "unknown"
+    t0 = time.time()
+
+    while not state.done:
+        if turns >= max_turns:
+            stop = "turn_cap"
+            log.note(event="turn_cap", turn=turns)
+            break
+
+        resp = client.beta.messages.create(
+            model=model,
+            max_tokens=8000,
+            system=SYSTEM_PROMPT,
+            tools=tool_schemas(),
+            tool_choice={"type": "auto", "disable_parallel_tool_use": True},
+            thinking={"type": "adaptive", "display": "summarized"},
+            output_config={"effort": effort},
+            messages=messages,
+            **extra,
+        )
+        turns += 1
+        messages.append({"role": "assistant", "content": resp.content})
+        reasoning = _reasoning(resp.content)
+
+        if resp.stop_reason == "refusal":
+            stop = "refusal"
+            log.note(event="refusal", turn=turns, detail=str(resp.stop_details))
+            break
+
+        results = []
+        for block in resp.content:
+            if block.type != "tool_use":
+                continue
+            args = dict(block.input)
+            why = str(args.pop("rationale", "") or "").strip() or reasoning
+            out = run_tool(state, block.name, args)
+            step += 1
+            log.step(
+                step=step, turn=turns, action=block.name, args=args,
+                cost=out.cost, credits_left=state.credits, reasoning=why,
+                phase=state.phase, result=out.content,
+            )
+            if echo:
+                _echo(step, block.name, args, out.cost, state.credits, why)
+            content = out.content if isinstance(out.content, str) else {
+                **out.content, "credits_left": state.credits, "turns_left": max_turns - turns}
+            results.append({
+                "type": "tool_result",
+                "tool_use_id": block.id,
+                "content": content if isinstance(content, str) else json.dumps(content),
+                **({"is_error": True} if out.is_error else {}),
+            })
+
+        if not results:  # model stopped calling tools
+            stop = "no_tool_call" if resp.stop_reason != "max_tokens" else "max_tokens"
+            log.note(event=stop, turn=turns, text=reasoning)
+            break
+        messages.append({"role": "user", "content": results})
+    else:
+        stop = "done"
+
+    summary = {"stop": stop, "turns": turns, "steps": step, "credits_left": state.credits,
+               "seconds": round(time.time() - t0, 1), "model": model, "report": state.report}
+    log.end(**summary)
+    return summary
+
+
+def _reasoning(content: list[Any]) -> str:
+    """The model's stated rationale: visible text first, else the thinking summary."""
+    text = "".join(b.text for b in content if b.type == "text").strip()
+    if text:
+        return text
+    return "\n".join(getattr(b, "thinking", "") or "" for b in content
+                     if b.type == "thinking").strip()
+
+
+def _echo(step: int, name: str, args: Any, cost: int, credits: int, reasoning: str) -> None:
+    why = " ".join(reasoning.split())[:160]
+    print(f"[{step:>2}] {name}({json.dumps(args)[:80]})  -{cost}  credits={credits}  | {why}")
