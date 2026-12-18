@@ -32,6 +32,23 @@ def _as_values(h: dict[str, Any]) -> np.ndarray:
     return np.asarray(h["values"], float)
 
 
+def _early_responders(onset: dict[str, Any]) -> set[int]:
+    """Nodes whose onset is within 0.5 of the earliest responder. The clamped node (onset 0) is excluded."""
+    movers = {int(name[1:]): float(t) for name, t in onset.items() if t is not None and float(t) > 0}
+    if not movers:
+        return set()
+    t0 = min(movers.values())
+    return {i for i, t in movers.items() if t <= t0 + 0.5}
+
+
+def _mediated(P: np.ndarray, i: int, early: set[int], n: int) -> bool:
+    """True if some earlier responder k has a live edge hypothesis onto i."""
+    for k in early:
+        if k != i and k < n and P[i, k, 2] < 0.7:
+            return True
+    return False
+
+
 def _baseline(history: list[dict[str, Any]]) -> tuple[np.ndarray | None, int]:
     reads = [_as_values(h) for h in history if h.get("kind") == "measure"]
     if not reads:
@@ -39,9 +56,8 @@ def _baseline(history: list[dict[str, Any]]) -> tuple[np.ndarray | None, int]:
     return np.mean(reads, axis=0), len(reads)
 
 
-def _update_row(row: np.ndarray, obs: float, pred: np.ndarray, sd: float) -> np.ndarray:
-    like = np.exp(-0.5 * ((obs - pred) / sd) ** 2)
-    out = row * like
+def _floor_norm(row: np.ndarray) -> np.ndarray:
+    out = np.asarray(row, float)
     s = out.sum()
     out = out / s if s > 0 else np.array(PRIOR, float)
     # Clip-and-renormalise can drop a channel back under FLOOR; iterate until it sticks.
@@ -51,6 +67,20 @@ def _update_row(row: np.ndarray, obs: float, pred: np.ndarray, sd: float) -> np.
         if np.all(out >= FLOOR - 1e-15):
             break
     return out
+
+
+def _update_row(row: np.ndarray, obs: float, pred: np.ndarray, sd: float) -> np.ndarray:
+    like = np.exp(-0.5 * ((obs - pred) / sd) ** 2)
+    return _floor_norm(row * like)
+
+
+def _favor_none(row: np.ndarray) -> np.ndarray:
+    """Onset lag: the response is real but a direct edge is the weaker explanation.
+
+    Clamp updates can already sit near the floor on 'none'; the likelihood has to be
+    strong enough that a late, mediated response actually revises that edge.
+    """
+    return _floor_norm(row * np.array([FLOOR, FLOOR, 1.0]))
 
 
 def posterior(history: list[dict[str, Any]], n: int = N_NODES) -> np.ndarray:
@@ -74,6 +104,8 @@ def posterior(history: list[dict[str, Any]], n: int = N_NODES) -> np.ndarray:
             sd = float(np.hypot(h.get("values_sd", sim.SIGMA), base_sd))
 
         held = set(clamps)
+        onset = h.get("onset") if h.get("kind") == "time_series" else None
+        early = _early_responders(onset) if onset else None
         for j, level in clamps.items():
             if j >= n:
                 continue
@@ -84,6 +116,14 @@ def posterior(history: list[dict[str, Any]], n: int = N_NODES) -> np.ndarray:
             pred = np.array([_GAIN * d_act, _GAIN * d_rep, 0.0])
             for i in range(n):
                 if i == j or i in held:
+                    continue
+                onset_i = None if onset is None else onset.get(f"g{i}")
+                late = (early is not None and onset_i is not None
+                        and float(onset_i) > 0 and i not in early)
+                if late and _mediated(P, i, early, n):
+                    # Late responder an earlier mover could explain: do not treat the
+                    # steady change as a direct edge; shift belief toward none.
+                    P[i, j] = _favor_none(P[i, j])
                     continue
                 P[i, j] = _update_row(P[i, j], float(x[i] - b[i]), pred, sd)
 
@@ -204,13 +244,56 @@ def score_candidates(P: np.ndarray, rng: np.random.Generator, k: int = 10,
             level = 0.0 if c["tool"] == "clamp_zero" else sim.X_MAX
             move = 0.15 + abs(float(_hill_act(level) - _hill_act(base[j])))
         novelty = 1.35 if j not in probed else 0.7
-        score = float((0.55 * info + dec) * rel * move * novelty / c["cost"])
-        if (c["tool"], c["args"]["node"]) in seen:
-            score *= 0.25
+        raw = float((0.55 * info + dec) * rel * move * novelty / c["cost"])
+        score = raw * (0.25 if (c["tool"], c["args"]["node"]) in seen else 1.0)
         ranked.append({"tool": c["tool"], "args": c["args"], "cost": c["cost"],
-                       "score": round(score, 4)})
+                       "score": round(score, 4), "_unit": raw * c["cost"]})
+
+    # Offer a time series once a steady clamp of that source moved 2+ nodes: onset
+    # order is what separates a direct edge from an indirect path. Score with the
+    # same spread/relevance logic as the matching clamp, divided by cost 4.
+    moved_counts, moved_mode = _moved_info(history or [])
+    unit_of = {(r["tool"], r["args"]["node"]): r["_unit"] for r in ranked}
+    n_clamps = sum(h.get("kind") in ("clamp_zero", "clamp_high") for h in history or [])
+    for node, count in moved_counts.items():
+        if count < 2 or ("time_series", node) in seen:
+            continue
+        mode = moved_mode[node]
+        clamp_tool = "clamp_zero" if mode == "zero" else "clamp_high"
+        unit = float(unit_of.get((clamp_tool, node), 0.0))
+        # After the clamp, remaining value is the unresolved direct/indirect split.
+        # Stay behind fresh clamps until several sources have been tried, then a
+        # high-mover follow-up can beat leftover low-value clamps.
+        split = (1.8 + 0.55 * count) if n_clamps >= 6 else (0.15 + 0.05 * count)
+        score = (unit * split) / COST["time_series"]
+        ranked.append({"tool": "time_series", "args": {"node": node, "mode": mode},
+                       "cost": COST["time_series"], "score": round(score, 4)})
+    for r in ranked:
+        r.pop("_unit", None)
     ranked.sort(key=lambda r: r["score"], reverse=True)
     return ranked
+
+
+def _moved_info(history: list[dict[str, Any]]) -> tuple[dict[str, int], dict[str, str]]:
+    base, _ = _baseline(history)
+    if base is None:
+        return {}, {}
+    counts: dict[str, int] = {}
+    modes: dict[str, str] = {}
+    for h in history:
+        if h.get("kind") not in ("clamp_zero", "clamp_high"):
+            continue
+        clamps = h.get("clamps") or {}
+        if len(clamps) != 1:
+            continue
+        j = int(next(iter(clamps)))
+        name = f"g{j}"
+        x = _as_values(h)
+        moved = int(np.sum(np.abs(x - base) > 3 * sim.SIGMA) - (abs(x[j] - base[j]) > 3 * sim.SIGMA))
+        if moved >= counts.get(name, -1):
+            counts[name] = moved
+            modes[name] = "zero" if h.get("kind") == "clamp_zero" else "high"
+    return counts, modes
 
 
 def beliefs_summary(P: np.ndarray, history: list[dict[str, Any]] | None = None) -> dict[str, Any]:
