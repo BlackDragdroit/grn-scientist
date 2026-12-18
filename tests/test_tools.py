@@ -6,12 +6,24 @@ import numpy as np
 import pytest
 
 from gene_agent import sim, tools
-from gene_agent.tools import BUDGET, COST, State, run_tool
+from gene_agent.tools import BUDGET, COST, State, run_tool, tool_schemas
 
 
 @pytest.fixture
 def state():
     return State(seed=0)
+
+
+FREE_TOOLS = ("get_beliefs", "score_candidates", "plan_intervention",
+              "simulate_intervention", "list_nodes", "write_report")
+
+
+def test_free_tools_require_rationale_in_schema():
+    by_name = {t["name"]: t for t in tool_schemas()}
+    for name in FREE_TOOLS:
+        required = by_name[name]["input_schema"]["required"]
+        assert "rationale" in required, name
+        assert "rationale" in by_name[name]["input_schema"]["properties"]
 
 
 def test_net_is_fixed_by_the_seed_alone():

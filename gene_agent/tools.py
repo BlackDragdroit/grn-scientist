@@ -82,8 +82,8 @@ class Tool:
 
     def schema(self) -> dict[str, Any]:
         # Every tool takes a rationale: the reasoning panel must not depend on the model
-        # choosing to emit text. Required on experiments that cost credits.
-        required = list(self.required) + (["rationale"] if self.cost_key else [])
+        # choosing to emit text. Required on paid experiments and on free tools.
+        required = list(self.required) + ["rationale"]
         return {
             "name": self.name,
             "description": self.description,
