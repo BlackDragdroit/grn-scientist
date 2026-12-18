@@ -29,16 +29,15 @@
     </section>
 
     <aside class="side">
-      <article class="card" id="hypothesis">
-        <p class="card-kicker" id="step-kicker">No step yet</p>
-        <h2 id="step-action">Stand by</h2>
-        <p id="rationale" class="rationale"></p>
-      </article>
-
       <article class="card">
         <p class="card-kicker">Credits left</p>
         <div class="meter" aria-hidden="true"><div id="credit-fill"></div></div>
         <p class="meter-label"><span id="credit-num">20</span> / 20</p>
+      </article>
+
+      <article class="card hidden" id="ending">
+        <p class="stamp" id="stamp"></p>
+        <p id="report" class="report"></p>
       </article>
 
       <article class="card targets">
@@ -54,14 +53,15 @@
         </div>
       </article>
 
+      <article class="card" id="hypothesis">
+        <p class="card-kicker" id="step-kicker">No step yet</p>
+        <h2 id="step-action">Stand by</h2>
+        <p id="rationale" class="rationale"></p>
+      </article>
+
       <article class="card">
         <p class="card-kicker">Steps</p>
         <div id="timeline" class="timeline"></div>
-      </article>
-
-      <article class="card hidden" id="ending">
-        <p class="stamp" id="stamp"></p>
-        <p id="report" class="report"></p>
       </article>
     </aside>
   </main>

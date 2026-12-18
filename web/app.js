@@ -24,8 +24,8 @@ function positions() {
   for (let i = 0; i < N; i += 1) {
     const theta = (2 * Math.PI * i) / N;
     out.push({
-      x: 400 + Math.cos(theta) * 280,
-      y: 400 - Math.sin(theta) * 280,
+      x: 400 + Math.cos(theta) * 310,
+      y: 400 - Math.sin(theta) * 310,
     });
   }
   return out;
@@ -146,7 +146,7 @@ function curvePath(j, i) {
   const rad = 0.16 * len;
   const cx = mx - (dy / len) * rad;
   const cy = my + (dx / len) * rad;
-  const shrink = 26;
+  const shrink = 44;
   const sx = a.x + ((cx - a.x) / Math.hypot(cx - a.x, cy - a.y)) * shrink;
   const sy = a.y + ((cy - a.y) / Math.hypot(cx - a.x, cy - a.y)) * shrink;
   const ex = b.x - ((b.x - cx) / Math.hypot(b.x - cx, b.y - cy)) * shrink;
@@ -252,12 +252,12 @@ function ensureGraphShell() {
     ring.setAttribute("class", "ring");
     ring.setAttribute("cx", POS[i].x);
     ring.setAttribute("cy", POS[i].y);
-    ring.setAttribute("r", i < 2 ? 30 : 24);
+    ring.setAttribute("r", i < 2 ? 52 : 42);
     const body = document.createElementNS("http://www.w3.org/2000/svg", "circle");
     body.setAttribute("class", "body");
     body.setAttribute("cx", POS[i].x);
     body.setAttribute("cy", POS[i].y);
-    body.setAttribute("r", i < 2 ? 24 : 18);
+    body.setAttribute("r", i < 2 ? 40 : 32);
     body.setAttribute("fill", i < 2 ? "var(--gold)" : "var(--node)");
     const label = document.createElementNS("http://www.w3.org/2000/svg", "text");
     label.setAttribute("class", "node-label");
@@ -266,8 +266,8 @@ function ensureGraphShell() {
     label.textContent = `g${i}`;
     const mark = document.createElementNS("http://www.w3.org/2000/svg", "text");
     mark.setAttribute("class", "mark");
-    mark.setAttribute("x", POS[i].x + 22);
-    mark.setAttribute("y", POS[i].y - 18);
+    mark.setAttribute("x", POS[i].x + 36);
+    mark.setAttribute("y", POS[i].y - 30);
     g.appendChild(ring);
     g.appendChild(body);
     g.appendChild(label);
@@ -510,13 +510,27 @@ const cell = {
   key: "",
   reveal: false,
   truth: [],
+  outgoing: Array.from({ length: N }, () => []),
   last: 0,
 };
 
 function locus(i) {
   const theta = (2 * Math.PI * i) / N - Math.PI / 2;
-  const r = i < 2 ? 28 : 62;
+  const r = i < 2 ? 46 : 108;
   return { x: 260 + Math.cos(theta) * r, y: 250 + Math.sin(theta) * r };
+}
+
+function outgoingEdges(trueEdges) {
+  const out = Array.from({ length: N }, () => []);
+  for (const edge of trueEdges || []) {
+    const target = Number(edge[0]);
+    const source = Number(edge[1]);
+    const sign = Number(edge[2]);
+    if (source >= 0 && source < N && target >= 0 && target < N && sign) {
+      out[source].push({ target, sign });
+    }
+  }
+  return out;
 }
 
 function hue(i) {
@@ -526,6 +540,7 @@ function hue(i) {
 async function playCell(step, start, graded) {
   cell.reveal = graded;
   cell.truth = (start && start.true_edges) || [];
+  cell.outgoing = outgoingEdges(cell.truth);
   if (!step) return;
   const params = new URLSearchParams(window.location.search);
   const name = params.get("name") || "";
@@ -549,19 +564,25 @@ async function playCell(step, start, graded) {
   }
 }
 
-function spawn(i, x, prod, gamma) {
-  if (cell.particles.length >= 400) return;
+function spawn(i, prod, gamma, clamps) {
+  if (cell.particles.length >= 600) return;
+  if (clamps && Number(clamps[String(i)]) === 0) return;
   const rate = Math.max(0, prod[i] || 0);
-  if (Math.random() > Math.min(0.85, rate * 0.18)) return;
+  if (rate < 0.05) return;
+  if (Math.random() > Math.min(0.95, rate * 0.28)) return;
   const home = locus(i);
+  const links = cell.outgoing[i] || [];
+  const link = links.length ? links[Math.floor(Math.random() * links.length)] : null;
   cell.particles.push({
     i,
-    x: home.x + (Math.random() - 0.5) * 10,
-    y: home.y + (Math.random() - 0.5) * 10,
-    vx: (Math.random() - 0.5) * 0.6,
-    vy: (Math.random() - 0.5) * 0.6,
+    x: home.x + (Math.random() - 0.5) * 14,
+    y: home.y + (Math.random() - 0.5) * 14,
+    vx: (Math.random() - 0.5) * 0.8,
+    vy: (Math.random() - 0.5) * 0.8,
     life: 1,
-    decay: 0.008 + 0.01 * (gamma[i] || 1),
+    decay: 0.004 + 0.004 * (gamma[i] || 1),
+    target: link ? link.target : null,
+    sign: link ? link.sign : 0,
   });
 }
 
@@ -583,9 +604,9 @@ function drawCell(now) {
     clamps = data.clamps || {};
   }
   const health = Math.max(-1, Math.min(1, (levels[1] - levels[0]) / 3));
-  const red = health < 0 ? 0.55 : 0.25;
-  const green = health > 0 ? 0.5 : 0.22;
-  ctx.fillStyle = `rgba(${Math.round(140 * red + 40)}, ${Math.round(90 + 110 * green)}, 90, 0.95)`;
+  const t = (health + 1) / 2;
+  const mix = (a, b) => Math.round(a + (b - a) * t);
+  ctx.fillStyle = `rgb(${mix(150, 62)}, ${mix(62, 140)}, ${mix(62, 92)})`;
   ctx.beginPath();
   ctx.ellipse(260, 270, 210, 190, 0, 0, Math.PI * 2);
   ctx.fill();
@@ -598,8 +619,8 @@ function drawCell(now) {
   ctx.fill();
 
   const gamma = (data && data.gamma) || [];
-  if (cell.playing && data) {
-    for (let i = 0; i < N; i += 1) spawn(i, levels, prod, gamma);
+  if (data && data.x && data.x.length) {
+    for (let i = 0; i < N; i += 1) spawn(i, prod, gamma, clamps);
   }
   for (const p of cell.particles) {
     p.x += p.vx + (Math.random() - 0.5) * 0.7;
@@ -610,20 +631,23 @@ function drawCell(now) {
       p.vx *= -1;
       p.vy *= -1;
     }
-    if (cell.reveal && cell.truth.length) {
-      const edge = cell.truth[p.i % cell.truth.length];
-      if (edge && Number(edge[1]) === p.i) {
-        const dest = locus(Number(edge[0]));
-        p.x += (dest.x - p.x) * 0.04;
-        p.y += (dest.y - p.y) * 0.04;
-      }
+    if (cell.reveal && p.target != null) {
+      const dest = locus(p.target);
+      p.x += (dest.x - p.x) * 0.045;
+      p.y += (dest.y - p.y) * 0.045;
     }
     p.life -= p.decay;
+    const color = cell.reveal && p.sign
+      ? (p.sign > 0 ? "#4c9be8" : "#e08a3c")
+      : hue(p.i);
     ctx.globalAlpha = Math.max(0, p.life);
-    ctx.fillStyle = hue(p.i);
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 8;
+    ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, 2.4, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
     ctx.fill();
+    ctx.shadowBlur = 0;
     ctx.globalAlpha = 1;
   }
   cell.particles = cell.particles.filter((p) => p.life > 0);
@@ -631,7 +655,7 @@ function drawCell(now) {
   for (let i = 0; i < N; i += 1) {
     const p = locus(i);
     const held = clamps[String(i)];
-    const glow = i < 2 ? 11 : 7;
+    const glow = i < 2 ? 22 : 15;
     ctx.beginPath();
     ctx.fillStyle = i < 2 ? "#e6c15a" : "#d5deea";
     if (held === 0) ctx.fillStyle = "#6d7786";
@@ -639,9 +663,10 @@ function drawCell(now) {
     ctx.arc(p.x, p.y, glow, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = "#101820";
-    ctx.font = "11px Consolas, monospace";
+    ctx.font = i < 2 ? "18px Consolas, monospace" : "15px Consolas, monospace";
     ctx.textAlign = "center";
-    ctx.fillText(`g${i}`, p.x, p.y + 3);
+    ctx.textBaseline = "middle";
+    ctx.fillText(`g${i}`, p.x, p.y + 1);
   }
 
   document.getElementById("cell-phase").textContent = phase;

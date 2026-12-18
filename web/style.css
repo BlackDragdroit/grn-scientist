@@ -118,9 +118,14 @@ h1 {
 .side {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
+}
+
+.side .targets,
+.side #ending:not(.hidden) {
+  flex: 0 0 auto;
 }
 
 .card { padding: 14px 16px 16px; }
@@ -131,11 +136,12 @@ h1 {
   line-height: 1.15;
 }
 
-.rationale {
+.rationale, .report {
   margin: 0;
-  font-size: 22px;
   line-height: 1.35;
-  min-height: 3.2em;
+  max-height: 6.75em;
+  overflow: hidden;
+  mask-image: linear-gradient(#000 70%, transparent);
 }
 
 .meter {
@@ -167,7 +173,7 @@ h1 {
 
 .bar {
   margin-top: 8px;
-  height: 120px;
+  height: 72px;
   border-radius: 10px;
   background: rgba(127, 148, 176, 0.14);
   display: flex;
@@ -217,7 +223,9 @@ h1 {
 .stamp.held { color: var(--ok); }
 .stamp.miss { color: var(--bad); }
 
-.report { margin: 0; font-size: 16px; line-height: 1.4; color: var(--ink); }
+.rationale { font-size: 20px; min-height: 2.6em; }
+
+.report { font-size: 15px; color: var(--ink); }
 
 .hidden { display: none; }
 
@@ -246,10 +254,12 @@ h1 {
 .node-label {
   fill: #1b2430;
   font-family: Consolas, "Courier New", monospace;
-  font-size: 18px;
+  font-size: 28px;
   text-anchor: middle;
   dominant-baseline: middle;
 }
+
+.node.target .node-label { font-size: 32px; }
 
 body.light .node:not(.target) .node-label { fill: #f4f1ea; }
 
@@ -270,7 +280,7 @@ body.light .node:not(.target) .node-label { fill: #f4f1ea; }
 
 .mark {
   fill: var(--ink);
-  font-size: 20px;
+  font-size: 28px;
   font-family: Consolas, "Courier New", monospace;
 }
 
@@ -278,4 +288,18 @@ body.light .node:not(.target) .node-label { fill: #f4f1ea; }
   .stage { grid-template-columns: 1fr 1fr; }
   .side { grid-column: 1 / -1; }
   h1 { font-size: 28px; }
+}
+
+@media (max-height: 760px) {
+  .top { padding: 8px 18px 4px; }
+  h1 { font-size: 26px; }
+  .stage { height: calc(100vh - 78px); }
+  .card { padding: 8px 10px; }
+  .card h2 { font-size: 20px; margin: 2px 0 4px; }
+  .rationale { font-size: 16px; max-height: 4.1em; min-height: 0; }
+  .report { max-height: 4.1em; }
+  .bar { height: 52px; }
+  .meter-label, .level { font-size: 22px; margin-top: 4px; }
+  .stamp { font-size: 26px; }
+  .hint { display: none; }
 }
