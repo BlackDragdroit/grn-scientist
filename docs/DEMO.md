@@ -52,17 +52,17 @@ uv run python scripts/replay.py runs/review-seed3.jsonl --interval 2
 
 ## Numbers we can stand behind (measured today)
 
-- **Real agent (Claude Sonnet 5.5):** the intervention held in **9 of 10** runs since the
-  confirm-before-apply fix, and 3 of 3 since the code phase hints (#21). Over the whole day,
-  15 of 17. 6-19 credits of 20, 9-40 s per run.
+- **Real agent (Claude Sonnet 5.5):** the intervention held in **11 of 13** runs since the
+  confirm-before-apply fix. Over the whole day, 17 of 20. 6-20 credits of 20, 9-40 s per run.
+  The demo seed (3) held on its last 4 runs.
 - **Planner on its own:** naive discovery (clamp every node to zero), then the robust planner,
   held on 7 of 8 seeds offline. Before the planner used observed flips, it held on 3 of 8.
   The agent reaches the same result with fewer credits and explains each step.
 - **Experiment choice:** following the agent's scorer gives global F1 0.40 against naive 0.30
   on 6 seeds. Decision F1 is a tie (0.41 against 0.40).
-- **Hard case:** seed 9 has a single working lever out of 20 clamps. The agent missed it before
-  #21. With the phase hints it found clamp_high(g10) through the planner, confirmed the flip, and
-  held with 14 credits.
+- **Hard case:** seed 9 has a single working lever out of 20 clamps. With the phase hints it
+  held 1 of 2 times. Whether the planner surfaces the lever depends on which nodes were probed
+  first. Good answer if asked: one lever in twenty is where a sharper posterior matters most.
 
 Don't claim the agent beats naive on success rate. Claim efficiency, robustness under
 uncertainty, and that each decision is explained.
