@@ -106,6 +106,7 @@ def test_next_switches_to_confirm_at_seven_credits(state):
     state.credits = 7
     out = run_tool(state, "clamp_zero", {"node": "g5", "rationale": "g5 high; test g0"})
     assert out.content["next"].startswith("confirm:")
+    assert "apply_intervention" in out.content["next"]
 
 
 def test_apply_intervention_reports_states_and_success(state):

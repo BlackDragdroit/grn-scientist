@@ -71,6 +71,39 @@ def test_tested_clamp_without_a_flip_ranks_below_untested():
     assert any(row.get("evidence") != "tested, no flip" for row in ranked[:idx])
 
 
+def test_idle_baseline_clamp_ranks_below_a_clamp_that_moves_the_node():
+    s = State(seed=9)
+    run_tool(s, "measure_steady_state", {"rationale": "baseline"})
+    # Seed 9's only single lever is clamp_high(g10); g10 starts low, so clamp_zero is idle.
+    base = s.history[0]["values"]
+    assert float(base[10]) < 1.0
+    P = infer.posterior(s.history, s.n_nodes)
+    ranked = plan.rank_interventions(P, np.random.default_rng(0), history=s.history)
+    singles = [row for row in ranked if len(row["clamps"]) == 1]
+    zero_i = next(i for i, row in enumerate(singles)
+                  if row["clamps"] == [{"node": "g10", "mode": "zero"}])
+    high_i = next(i for i, row in enumerate(singles)
+                  if row["clamps"] == [{"node": "g10", "mode": "high"}])
+    assert high_i < zero_i
+    assert singles[zero_i].get("evidence") == "clamp matches baseline"
+
+
+def test_seed9_plan_surfaces_g10_high_after_missed_discovery():
+    # Same discovery misses as the failed live eval: planner must still offer the one lever.
+    s = State(seed=9)
+    run_tool(s, "measure_steady_state", {"rationale": "baseline"})
+    for action, node in (("clamp_high", "g3"), ("clamp_zero", "g5"), ("clamp_zero", "g6"),
+                         ("clamp_zero", "g7"), ("clamp_zero", "g11")):
+        out = run_tool(s, action, {"node": node, "rationale": "discovery miss"})
+        assert not out.is_error
+        assert out.content["in_target_state_while_clamped"] is False
+    plan_out = run_tool(s, "plan_intervention", {"rationale": "confirm remaining levers"})
+    assert not plan_out.is_error
+    top = plan_out.content["top"]
+    assert any(row["clamps"] == [{"node": "g10", "mode": "high"}] for row in top)
+    assert not any(row["clamps"] == [{"node": "g10", "mode": "zero"}] for row in top)
+
+
 def test_failed_apply_ranks_last_and_is_not_recommended():
     s = State(seed=0)
     fail = next(j for j in range(2, 12)

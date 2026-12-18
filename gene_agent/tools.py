@@ -170,7 +170,8 @@ def next_hint(state: State) -> str:
                 + _clamp_phrase(flip["clamps"]))
     if state.credits <= 7:
         return ("confirm: call plan_intervention, then run its top single-clamp "
-                "candidate that you have not tested yet")
+                "candidate that you have not tested yet. Keep confirming while "
+                "credits still cover one clamp and apply_intervention")
     return "discover"
 
 
@@ -551,14 +552,35 @@ def _register_belief_tools() -> None:
         ranked = plan.rank_interventions(infer.posterior(state.history, state.n_nodes), state.rng,
                                          history=state.history)
         state.phase = "planning"
+        flipped = any(h.get("in_target_state_while_clamped") and h.get("clamps")
+                      for h in state.history)
+        if flipped:
+            top = ranked[:5]
+        else:
+            # Confirm with real single clamps before spending apply credits on a pair.
+            confirmable = [row for row in ranked
+                           if len(row["clamps"]) == 1
+                           and row.get("evidence") not in ("tested, no flip",
+                                                           "clamp matches baseline")]
+            top, seen = [], set()
+            for row in confirmable + ranked:
+                key = tuple((c["node"], c["mode"]) for c in row["clamps"])
+                if key not in seen:
+                    top.append(row)
+                    seen.add(key)
+                if len(top) == 5:
+                    break
         return {
-            "top": ranked[:5],
+            "top": top,
             "note": ("Clamp sets already observed in the target state while held rank first "
                      "(evidence names the experiment). A clamp set whose apply_intervention "
-                     "failed ranks last. Otherwise ranked by the share of sampled networks that "
-                     "reach the target state and hold after release, then by fewer clamps, then "
-                     "by margin (g1 - g0 after release). Test the top entry with "
-                     "simulate_intervention, then apply it."),
+                     "failed ranks last. Single clamps that match the measured baseline, and "
+                     "clamps already tested without a flip, rank below untested candidates. "
+                     "Until a clamp has flipped g0/g1, confirm the top untested single-clamp "
+                     "entries with real clamp experiments. Apply only after a flip, unless "
+                     "remaining credits only cover apply_intervention. Ranked by the share of "
+                     "sampled networks that reach the target state and hold after release, then "
+                     "by fewer clamps, then by margin (g1 - g0 after release)."),
         }
 
     def simulate_intervention(state: State, clamps: list[dict[str, str]]) -> Any:

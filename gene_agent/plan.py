@@ -75,6 +75,22 @@ def _history_flags(history: list[dict[str, Any]] | None,
     return observed, failed, missed
 
 
+def _baseline_levels(history: list[dict[str, Any]] | None) -> np.ndarray | None:
+    reads = [np.asarray(h["values"], float) for h in history or []
+             if h.get("kind") == "measure" and h.get("values") is not None]
+    if not reads:
+        return None
+    return np.mean(reads, axis=0)
+
+
+def _idle_single(clamps: dict[int, float], baseline: np.ndarray | None) -> bool:
+    """True when a single clamp holds the node near the level it already sits at."""
+    if baseline is None or len(clamps) != 1:
+        return False
+    j, level = next(iter(clamps.items()))
+    return abs(float(baseline[int(j)]) - float(level)) < 1.0
+
+
 def _entry_key(entry: dict[str, Any]) -> tuple[tuple[int, float], ...]:
     return _clamp_key({int(c["node"][1:]): 0.0 if c["mode"] == "zero" else sim.X_MAX
                        for c in entry["clamps"]})
@@ -104,7 +120,9 @@ def rank_interventions(P: np.ndarray, rng: np.random.Generator,
         hits += _in_target_rows(released)
         margin += released[:, 1] - released[:, 0]
     observed, failed, missed = _history_flags(history)
+    baseline = _baseline_levels(history)
     ranked = []
+    idle_keys: set[tuple[tuple[int, float], ...]] = set()
     for clamps, hit, mar in zip(cands, hits, margin):
         key = _clamp_key(clamps)
         row: dict[str, Any] = {
@@ -116,6 +134,9 @@ def rank_interventions(P: np.ndarray, rng: np.random.Generator,
             row["evidence"] = f"observed in experiment {observed[key]}"
         elif key in missed:
             row["evidence"] = "tested, no flip"
+        elif _idle_single(clamps, baseline):
+            row["evidence"] = "clamp matches baseline"
+            idle_keys.add(key)
         ranked.append(row)
     ranked.sort(key=lambda r: (-r["success_fraction"], len(r["clamps"]), -r["margin"]))
     if history:
@@ -125,8 +146,8 @@ def rank_interventions(P: np.ndarray, rng: np.random.Generator,
                 return 3
             if key in observed:
                 return 0
-            if key in missed:
-                return 2  # evidence against: below clamps not yet tested
+            if key in missed or key in idle_keys:
+                return 2  # already tried, or the clamp would not move the node
             return 1
         ranked.sort(key=lambda r: (
             _band(r), -r["success_fraction"], len(r["clamps"]), -r["margin"],
