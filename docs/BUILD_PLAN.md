@@ -26,6 +26,7 @@ Six hours, solo, 12:00–18:00. Demo at 20:00.
 | Integrator | forward Euler, small dt — fine at this size |
 | Edge beliefs | explicit posterior over {activator, repressor, none} per ordered pair |
 | Intervention choice | robust across sampled networks, not optimal on the point estimate |
+| Target nodes `g0`/`g1` | readout only: never clamped, in experiments or interventions (refused free of charge) |
 | UI | built last, renders a structured event log |
 
 **Credit costs:**
