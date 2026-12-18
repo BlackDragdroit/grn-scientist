@@ -242,7 +242,8 @@ def _baseline(state: State) -> tuple[np.ndarray, int] | None:
     return (np.mean(reads, axis=0), len(reads)) if reads else None
 
 
-def _moved(state: State, x: np.ndarray, sd: float) -> dict[str, float] | None:
+def _moved(state: State, x: np.ndarray, sd: float,
+           held: set[int] | None = None) -> dict[str, float] | None:
     """Nodes that moved clearly beyond noise relative to the measured baseline (signed change)."""
     base = _baseline(state)
     if base is None:
@@ -250,12 +251,14 @@ def _moved(state: State, x: np.ndarray, sd: float) -> dict[str, float] | None:
     mean, k = base
     delta = x - mean
     thr = 3 * np.hypot(sd, sim.SIGMA / np.sqrt(k))
-    return {_name(i): round(float(d), 2) for i, d in enumerate(delta) if abs(d) > thr}
+    skip = held or set()
+    return {_name(i): round(float(d), 2) for i, d in enumerate(delta)
+            if abs(d) > thr and i not in skip}
 
 
 def _steady_experiment(state: State, kind: str, clamps: dict[int, float]) -> dict[str, Any]:
     x = sim.measure(state.net, state.rng, clamps or None)
-    moved = _moved(state, x, sim.SIGMA) if clamps else None
+    moved = _moved(state, x, sim.SIGMA, set(clamps)) if clamps else None
     label = _label(clamps) if clamps else "measure_steady_state"
     if not clamps:
         n_reads = sum(h["kind"] == "measure" for h in state.history) + 1
