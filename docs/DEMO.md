@@ -42,9 +42,11 @@ uv run python scripts/replay.py runs/review-seed3.jsonl --interval 2
    pick with a cheap 2-credit experiment before spending 3 credits on the real intervention.
 3. **The ending (30 s).** The intervention is applied, then released, and the switch stays
    flipped. Show the g0/g1 bars: before, during, after release.
-4. **The reveal (20 s).** The graph switches to graded view. It never mapped the whole network
-   (global F1 is low on purpose), but it found the lever. That's what a scientist with a budget
-   does.
+4. **The reveal (20 s).** The graph switches to graded view by itself. On seed 3 the edge that
+   matters, g2 represses g0, is green (correct). The red arrows out of g2 are downstream effects
+   it counted as direct edges; it never needed to resolve them to flip the switch. It never
+   mapped the whole network (global F1 is low on purpose), but it found the lever. That's what a
+   scientist with a budget does.
 5. **Numbers (20 s).** See below. Close on: "the LLM decides and explains; every fit, score and
    simulation is numpy."
 
