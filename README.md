@@ -19,21 +19,25 @@ uv run python scripts/smoke_grok.py
 ## Run
 
 ```bash
-uv run streamlit run src/grn_scientist/app.py
+uv run python -m gene_agent.run
+uv run streamlit run gene_agent/ui.py
 ```
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `src/grn_scientist/simulation.py` | Hidden network: Hill-function ODEs, toggle-switch core, noise, perturbations |
-| `src/grn_scientist/tools.py` | Tools exposed to the LLM; budget enforced here |
-| `src/grn_scientist/inference.py` | Network fitting and candidate-experiment scoring (classical) |
-| `src/grn_scientist/agent.py` | Grok tool-calling loop and history summarization |
-| `src/grn_scientist/baseline.py` | Naive knock-out-everything strategy for the race |
-| `src/grn_scientist/scoring.py` | Inferred network vs ground truth: precision / recall / F1 |
-| `src/grn_scientist/app.py` | Streamlit demo UI |
-| `docs/BRIEFING.md` | Full plan, biology, math, demo design |
+| `gene_agent/sim.py` | Network generation, ODE integration, perturbations |
+| `gene_agent/truth.py` | Ground-truth scoring (global F1 + decision-relevant F1) |
+| `gene_agent/infer.py` | Posterior over network structure from accumulated data |
+| `gene_agent/plan.py` | Intervention planning under uncertainty |
+| `gene_agent/tools.py` | Tool implementations + credit accounting |
+| `gene_agent/agent.py` | The LLM loop |
+| `gene_agent/log.py` | Structured event log |
+| `gene_agent/ui.py` | Renderer over the log |
+| `gene_agent/run.py` | Entrypoint |
+| `docs/BRIEFING.md` | The why and the science |
+| `docs/BUILD_PLAN.md` | Build order and decisions |
 
 ## Prior art
 
