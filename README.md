@@ -4,6 +4,8 @@ A cell with 12 genes is stuck in the wrong state. The links between those genes 
 
 The agent chooses and explains. Every measurement, fit, and simulation is done in code.
 
+> **Demo video (< 2 min):** [recordings/final.mp4](recordings/final.mp4) — narrated walkthrough covering why real wet-lab assays require a 20-credit budget and how the agent discovers, plans, flips, and holds the healthy state on seed 3.
+
 The pictures below come from one recorded run, seed 3. The gold numbers on each picture match the notes beside it.
 
 ![The cell starts in the disease state, with g0 high, g1 low, and no known links](assets/readme/opening.png)
