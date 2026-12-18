@@ -70,6 +70,17 @@ def test_list_logs_newest_first():
         assert logs[0].stat().st_mtime >= logs[1].stat().st_mtime
 
 
+def test_newest_log_is_the_one_auto_refresh_follows(tmp_path: Path):
+    older = tmp_path / "old.jsonl"
+    newer = tmp_path / "replay-new.jsonl"
+    older.write_text('{"kind": "run_start"}\n', encoding="utf-8")
+    newer.write_text('{"kind": "run_start"}\n', encoding="utf-8")
+    # Ensure the replay file is strictly newer even on coarse filesystem clocks.
+    newer.touch()
+    logs = list_run_logs(tmp_path)
+    assert logs[0].name == "replay-new.jsonl"
+
+
 def test_real_log_prepares_and_draws():
     path = _first_existing_real_log()
     records = load_log(path)

@@ -1,4 +1,4 @@
-"""Entrypoint: uv run python -m gene_agent.run [--seed N] [--model ID] [--max-turns N]."""
+"""Entrypoint: uv run python -m gene_agent.run [--seed N] [--model ID] [--max-turns N] [--pace S]."""
 
 from __future__ import annotations
 
@@ -61,6 +61,8 @@ def main(argv: list[str] | None = None) -> dict:
     p.add_argument("--credits", type=int, default=BUDGET)
     p.add_argument("--effort", default=os.getenv("AGENT_EFFORT", "medium"),
                    choices=["low", "medium", "high", "xhigh", "max"])
+    p.add_argument("--pace", type=float, default=0.0,
+                   help="Seconds to pause after each logged step, for the projector. Default 0.")
     a = p.parse_args(argv)
 
     state = State(seed=a.seed, credits=a.credits)
@@ -73,9 +75,13 @@ def main(argv: list[str] | None = None) -> dict:
     print(f"run {log.run_id}  seed={a.seed}  model={a.model}  credits={a.credits}  "
           f"max_turns={a.max_turns}  log={log.path}")
 
-    summary = run_agent(state, log, model=a.model, max_turns=a.max_turns, effort=a.effort)
+    summary = run_agent(state, log, model=a.model, max_turns=a.max_turns, effort=a.effort,
+                        pace=a.pace)
+    pace_note = ""
+    if summary.get("pace_seconds"):
+        pace_note = f"  pace={summary['pace_seconds']}s"
     print(f"\nstop={summary['stop']}  turns={summary['turns']}  steps={summary['steps']}  "
-          f"credits_left={summary['credits_left']}  {summary['seconds']}s")
+          f"credits_left={summary['credits_left']}  {summary['seconds']}s{pace_note}")
     if summary["report"]:
         print(f"report: {summary['report']}")
     return summary

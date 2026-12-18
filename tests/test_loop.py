@@ -105,3 +105,19 @@ def test_refusal_stops_the_run(tmp_path):
 def test_log_rejects_unknown_fields(tmp_path):
     with pytest.raises(ValueError):
         EventLog(tmp_path / "x.jsonl").step(step=1, bogus=2)
+
+
+def test_pace_sleeps_after_each_step_and_is_excluded_from_seconds(tmp_path, monkeypatch):
+    slept: list[float] = []
+    monkeypatch.setattr("gene_agent.agent.time.sleep", lambda s: slept.append(s))
+    client = FakeClient([
+        _resp(_tool_use("list_nodes", {}, 1)),
+        _resp(_tool_use("write_report", {"summary": "done"}, 2)),
+    ])
+    log = EventLog(tmp_path / "paced.jsonl")
+    summary = run_agent(State(), log, model="test-model", client=client, echo=False, pace=1.5)
+    assert slept == [1.5, 1.5]
+    assert summary["pace_seconds"] >= 0
+    end = next(r for r in read_log(log.path) if r["kind"] == "run_end")
+    assert end["seconds"] == summary["seconds"]
+    assert "pace_seconds" in end

@@ -103,6 +103,7 @@ def run_agent(
     effort: str | None = None,
     client: anthropic.Anthropic | None = None,
     echo: bool = True,
+    pace: float = 0.0,
 ) -> dict[str, Any]:
     model = model or os.getenv("AGENT_MODEL", DEFAULT_MODEL)
     max_turns = max_turns or int(os.getenv("MAX_TURNS", str(MAX_TURNS)))
@@ -116,6 +117,8 @@ def run_agent(
     messages: list[dict[str, Any]] = [{"role": "user", "content": goal_message(state)}]
     turns, step, stop = 0, 0, "unknown"
     t0 = time.time()
+    pace_s = 0.0
+    pace = max(0.0, float(pace or 0.0))
 
     while not state.done:
         if turns >= max_turns:
@@ -163,6 +166,10 @@ def run_agent(
             )
             if echo:
                 _echo(step, block.name, args, out.cost, state.credits, why)
+            if pace > 0:
+                slept = time.time()
+                time.sleep(pace)
+                pace_s += time.time() - slept
             content = out.content if isinstance(out.content, str) else {
                 **out.content, "credits_left": state.credits, "turns_left": max_turns - turns}
             results.append({
@@ -180,8 +187,13 @@ def run_agent(
     else:
         stop = "done"
 
+    # seconds is model+tool time only. Projector pacing is reported separately so a
+    # --pace run is still comparable with the unpaced timings.
     summary = {"stop": stop, "turns": turns, "steps": step, "credits_left": state.credits,
-               "seconds": round(time.time() - t0, 1), "model": model, "report": state.report}
+               "seconds": round(time.time() - t0 - pace_s, 1), "model": model,
+               "report": state.report}
+    if pace > 0:
+        summary["pace_seconds"] = round(pace_s, 1)
     log.end(**summary)
     return summary
 

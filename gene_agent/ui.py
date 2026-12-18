@@ -674,8 +674,13 @@ def main() -> None:
         return
 
     labels = [p.name for p in logs]
-    choice = st.sidebar.selectbox("Log", labels, index=0)
     auto = st.sidebar.toggle("Auto-refresh", value=True)
+    if auto:
+        # Follow the newest file so starting a run or a replay needs no sidebar click.
+        choice = labels[0]
+        st.sidebar.caption(f"Following newest log: {choice}")
+    else:
+        choice = st.sidebar.selectbox("Log", labels, index=0)
     path = next(p for p in logs if p.name == choice)
 
     records = load_log(path)
@@ -764,7 +769,8 @@ def main() -> None:
             st.pyplot(fig_bar, clear_figure=True, width="stretch")
             plt.close(fig_bar)
 
-    if auto and not finished:
+    if auto:
+        # Keep polling after run_end so a newly started run or replay is picked up.
         time.sleep(1.5)
         st.rerun()
 
