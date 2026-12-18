@@ -51,7 +51,7 @@ Two coding agents work in this checkout at the same time.
 - **Grok (Cursor) is the builder.** It writes the product: everything in `gene_agent/`,
   `scripts/fake_log.py`, and its own tests in `tests/` (outside `tests/acceptance/`).
 - **Claude (Claude Code) is the controller.** It does not edit `gene_agent/`. It owns
-  `tests/acceptance/`, `scripts/bench_policy.py`, `docs/` and this file, reviews every Grok commit, and sends
+  `tests/acceptance/`, `scripts/bench_policy.py`, `scripts/eval_live.py`, `docs/` and this file, reviews every Grok commit, and sends
   feedback and extensions as issues.
 
 Commit only your own files, staged by path (never `git add -A` / `git add .`), never amend,
