@@ -52,15 +52,17 @@ uv run python scripts/replay.py runs/review-seed3.jsonl --interval 2
 
 ## Numbers we can stand behind (measured today)
 
-- **Real agent (Claude Sonnet 5.5):** the intervention held in **6 of 7** fresh runs since the
-  confirm-before-apply fix (12 of 14 over the whole day). 6–19 credits of 20, 9–40 s per run.
+- **Real agent (Claude Sonnet 5.5):** the intervention held in **9 of 10** runs since the
+  confirm-before-apply fix, and 3 of 3 since the code phase hints (#21). Over the whole day,
+  15 of 17. 6-19 credits of 20, 9-40 s per run.
 - **Planner on its own:** naive discovery (clamp every node to zero), then the robust planner,
   held on 7 of 8 seeds offline. Before the planner used observed flips, it held on 3 of 8.
   The agent reaches the same result with fewer credits and explains each step.
 - **Experiment choice:** following the agent's scorer gives global F1 0.40 against naive 0.30
   on 6 seeds. Decision F1 is a tie (0.41 against 0.40).
-- **Known hard case:** seed 9 has a single working lever out of 20 clamps, and the agent missed
-  it (#21).
+- **Hard case:** seed 9 has a single working lever out of 20 clamps. The agent missed it before
+  #21. With the phase hints it found clamp_high(g10) through the planner, confirmed the flip, and
+  held with 14 credits.
 
 Don't claim the agent beats naive on success rate. Claim efficiency, robustness under
 uncertainty, and that each decision is explained.
