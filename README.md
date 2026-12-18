@@ -12,8 +12,8 @@ Built solo at Cursor Hackathon Vienna, 18 Dec 2026.
 
 ```bash
 uv sync
-cp .env.example .env      # add your xAI API key
-uv run python scripts/smoke_grok.py
+cp .env.example .env      # add your Anthropic API key
+uv run python scripts/smoke_claude.py
 ```
 
 ## Run
@@ -36,7 +36,7 @@ uv run streamlit run gene_agent/ui.py
 | `gene_agent/log.py` | Structured event log |
 | `gene_agent/ui.py` | Renderer over the log |
 | `gene_agent/run.py` | Entrypoint |
-| `docs/BRIEFING.md` | The why and the science |
+| `docs/SCIENCE_NOTES.md` | The science the code must get right |
 | `docs/BUILD_PLAN.md` | Build order and decisions |
 
 ## Prior art

@@ -1,8 +1,8 @@
-# Build plan — autonomous scientist for gene regulatory networks
+# Build plan — autonomous scientist for directed state networks
 
-Companion to `hackathon-briefing.md`. That file has the *why* and the science
-(Hill functions, dynamics, what knockouts actually do, prior art, judge Q&A).
-**This file is the build order and the decisions already made.** Read the briefing
+Companion to `SCIENCE_NOTES.md`. That file has the science the implementation must get
+right (Hill functions, dynamics, what clamp_zero/clamp_high actually do, attractors).
+**This file is the build order and the decisions already made.** Read the science notes
 first for context, then work from this.
 
 Six hours, solo, 12:00–18:00. Demo at 20:00.
@@ -13,13 +13,16 @@ Six hours, solo, 12:00–18:00. Demo at 20:00.
 
 | Decision | Value |
 |---|---|
-| Genes in network | 12 |
+| Nodes in network | 12 |
 | Experiment budget | 20 credits |
 | Credits reserved for intervention | ~3 |
 | Max LLM turns (separate limit) | 50–60 |
 | Target full-run wall time | under 3 minutes |
-| Gene naming in main demo | synthetic / shuffled (`g0`…`g11`) |
+| Node naming in main demo | synthetic / shuffled (`g0`…`g11`) |
 | Random seed | fixed and judge-settable |
+| LLM provider | **Anthropic API** (own key, `ANTHROPIC_API_KEY`) — not xAI |
+| Default model | `claude-sonnet-5-5` |
+| Model override | env var / CLI flag, **not** a UI dropdown |
 | Integrator | forward Euler, small dt — fine at this size |
 | Edge beliefs | explicit posterior over {activator, repressor, none} per ordered pair |
 | Intervention choice | robust across sampled networks, not optimal on the point estimate |
@@ -28,13 +31,13 @@ Six hours, solo, 12:00–18:00. Demo at 20:00.
 **Credit costs:**
 
 ```python
-COST = {"measure": 1, "knockout": 2, "overexpress": 2,
+COST = {"measure": 1, "clamp_zero": 2, "clamp_high": 2,
         "double": 3, "time_series": 4, "apply_intervention": 3}
 ```
 
-Why 12 genes and 20 credits: the naive baseline (knock out every gene) needs
+Why 12 nodes and 20 credits: the naive baseline (disable every node) needs
 12 × 2 = 24 credits and only has 20. **It literally cannot afford to look at every
-gene once.** That's the demo line.
+node once.** That's the demo line.
 
 ---
 
@@ -62,11 +65,11 @@ gene_agent/
 ```python
 @dataclass
 class Network:
-    n_genes: int
+    n_nodes: int
     W: np.ndarray        # (n,n) signed strengths; W[i][j] = effect of j on i
                          # +1 activator, -1 repressor, 0 no edge
-    beta: np.ndarray     # max production rate per gene
-    gamma: np.ndarray    # removal rate per gene
+    beta: np.ndarray     # max production rate per node
+    gamma: np.ndarray    # removal rate per node
     K: float = 0.5       # Hill threshold
     n_hill: float = 2.0  # cooperativity
 ```
@@ -84,10 +87,10 @@ P: np.ndarray  # shape (n, n, 3), rows sum to 1
 {
   "step": 7,
   "action": "time_series",
-  "args": {"gene": "g1", "duration": 40},
+  "args": {"node": "g1", "duration": 40},
   "cost": 4,
   "credits_left": 11,
-  "reasoning": "g4 and g7 both moved when g1 was knocked out ...",
+  "reasoning": "g4 and g7 both moved when g1 was clamped to zero ...",
   "edge_posterior": [[i, j, p_act, p_rep, p_none], ...],
   "f1_global": 0.62,
   "f1_decision": 0.91,
@@ -104,37 +107,37 @@ UI.** It is also the backup video (replay it) and the fallback if the UI is cut.
 
 ### Dynamics
 
-For each gene i:
+For each node i:
 
 ```
 dx_i/dt = beta_i * f_i(x) - gamma_i * x_i
 ```
 
-`f_i(x)` combines regulators of gene i:
+`f_i(x)` combines regulators of node i:
 - activator j: `x_j**n / (K**n + x_j**n)`
 - repressor j: `K**n / (K**n + x_j**n)`
-- combine multiplicatively (AND-like). If gene i has no regulators, f_i = 1.
+- combine multiplicatively (AND-like). If node i has no regulators, f_i = 1.
 
 Forward Euler, dt ~0.01, integrate until `max|dx/dt| < tol` or a step cap.
 
 ### Network generation — bistability is not optional
 
-**Build the network around a toggle switch.** Genes `g0` and `g1` mutually repress
+**Build the network around a toggle switch.** Nodes `g0` and `g1` mutually repress
 with n_hill = 2. That reliably produces two stable attractors, which become your
-disease and healthy states. Do not rely on a random network happening to be
+fault and target states. Do not rely on a random network happening to be
 bistable — it usually won't be.
 
-Then attach the remaining 10 genes: a mix of edges into and out of the switch plus
+Then attach the remaining 10 nodes: a mix of edges into and out of the switch plus
 some peripheral structure. Keep total edges around 15–20 so the problem is solvable
 in budget.
 
 Define:
-- `DISEASE` = the attractor with g0 high, g1 low
-- `HEALTHY` = the attractor with g1 high, g0 low
+- `FAULT` = the attractor with g0 high, g1 low
+- `TARGET` = the attractor with g1 high, g0 low
 
-**`g0` and `g1` are the target genes** — the readout that defines the phenotype.
+**`g0` and `g1` are the target nodes** — the readout that defines the system state.
 This is given to the agent as part of the goal. It does not have to discover which
-genes define health; it has to discover what controls them.
+nodes define the target state; it has to discover what controls them.
 
 Verify both attractors are reachable and stable at generation time; regenerate if
 not.
@@ -149,11 +152,11 @@ not.
 
 ### Perturbation semantics — important
 
-**Every experiment starts from a fresh cell at the baseline (disease) state.**
+**Every experiment starts from a fresh system at the baseline (fault) state.**
 State does not carry over between experiments. Reset before each one.
 
-- `knockout(i)`: `beta_i = 0`, `x_i = 0`, hold
-- `overexpress(i)`: clamp `x_i = x_max`, bypass its own production
+- `clamp_zero(i)`: `beta_i = 0`, `x_i = 0`, hold
+- `clamp_high(i)`: clamp `x_i = x_max`, bypass its own production
 - `double(i, j)`: both applied simultaneously — this is ONE experiment, not two
 
 ---
@@ -162,12 +165,12 @@ State does not carry over between experiments. Reset before each one.
 
 | Tool | Cost | Returns |
 |---|---|---|
-| `list_genes()` | 0 | names, count, which are the target genes |
-| `measure_steady_state()` | 1 | expression vector |
-| `knockout(gene)` | 2 | expression vector after perturbation |
-| `overexpress(gene)` | 2 | same |
-| `double(gene_a, gene_b)` | 3 | same |
-| `time_series(perturbation, duration)` | 4 | expression over time — gives causal ordering |
+| `list_nodes()` | 0 | names, count, which are the target nodes |
+| `measure_steady_state()` | 1 | signal vector |
+| `clamp_zero(node)` | 2 | signal vector after perturbation |
+| `clamp_high(node)` | 2 | same |
+| `double(node_a, node_b)` | 3 | same |
+| `time_series(perturbation, duration)` | 4 | signals over time — gives causal ordering |
 | `get_beliefs()` | 0 | current edge posterior + most likely network |
 | `score_candidates(candidates)` | 0 | expected information gain per candidate experiment |
 | `simulate_intervention(set)` | 0 | predicted outcome on SAMPLED networks |
@@ -194,16 +197,69 @@ late in the run.
 
 ## 5. `agent.py` — the loop
 
+**Anthropic Messages API.** Note the differences from OpenAI-style tool calling —
+these are the things that cost time if you get them wrong:
+
+- tool schemas use **`input_schema`**, not `parameters`
+- the system prompt is a **top-level `system=` argument**, not a message
+- responses are a **list of content blocks**; a single response can contain both a
+  `text` block (your reasoning log, free) and one or more `tool_use` blocks
+- tool results go back as a **user message containing `tool_result` blocks**, each
+  referencing the originating `tool_use_id`
+
 ```python
-messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-turns = 0
+import anthropic, json, os
+
+client = anthropic.Anthropic()                     # reads ANTHROPIC_API_KEY
+MODEL = os.getenv("AGENT_MODEL", "claude-sonnet-5-5")
+
+messages, turns = [{"role": "user", "content": GOAL}], 0
+
 while state.credits > 0 and turns < MAX_TURNS and not state.done:
-    reply = llm.chat(messages, tools=TOOL_SCHEMAS)
-    result = run_tool(reply.tool_name, reply.args)   # charges credits in here
-    log.append(build_record(reply, result))
-    messages.append(result)
+    resp = client.messages.create(
+        model=MODEL, max_tokens=2000,
+        system=SYSTEM_PROMPT, tools=TOOL_SCHEMAS, messages=messages,
+    )
+    messages.append({"role": "assistant", "content": resp.content})
+
+    reasoning = "".join(b.text for b in resp.content if b.type == "text")
+    results = []
+    for b in resp.content:
+        if b.type == "tool_use":
+            out = run_tool(b.name, b.input)        # charges credits in here
+            log.append(build_record(b, out, reasoning))
+            results.append({"type": "tool_result",
+                            "tool_use_id": b.id,
+                            "content": json.dumps(out)})
+
+    if not results:                                 # model stopped calling tools
+        break
+    messages.append({"role": "user", "content": results})
     turns += 1
 ```
+
+Tool schema shape:
+
+```python
+{"name": "clamp_zero",
+ "description": "Clamp a node to zero and hold it, then measure steady state. Costs 2 credits.",
+ "input_schema": {"type": "object",
+                  "properties": {"node": {"type": "string"}},
+                  "required": ["node"]}}
+```
+
+**Parallel tool use.** Claude can emit several `tool_use` blocks in one response, so
+a single turn may spend more than one experiment's worth of credits. Two options —
+pick one and be deliberate:
+- charge each block (realistic — experiments can run in parallel), or
+- instruct in the system prompt to call one experiment tool at a time, and ignore
+  extra blocks beyond the first budgeted one.
+
+Either is fine; silently assuming one-tool-per-turn is not, because the credit
+display will desync from reality mid-demo.
+
+**Reasoning comes free.** The `text` block in the same response is the model's
+stated rationale — log it directly, no extra call needed.
 
 **Two independent limits.** Credits bound experiments; `MAX_TURNS` bounds LLM calls.
 Free tools consume turns but no credits — without the turn cap, an agent that keeps
@@ -213,20 +269,20 @@ most likely way the live demo breaks.**
 **The LLM does no arithmetic.** It decides and interprets; numpy/scipy compute.
 
 **Context management:** summarize experiment history into a compact state each turn.
-Do not append raw expression matrices to the prompt every turn — context grows,
+Do not append raw signal matrices to the prompt every turn — context grows,
 latency grows, the run blows past 3 minutes.
 
 ### What the agent optimizes — read this carefully
 
 **Not global F1.** The agent needs the part of the network that controls the
-disease/healthy switch. Edges far from that decision are irrelevant no matter how
+fault/target switch. Edges far from that decision are irrelevant no matter how
 confident it is about them.
 
 It cannot compute a decision-restricted F1 for itself — which edges matter depends
 on the true network, and scoring itself on that would leak the answer. What it
-*does* have is the target genes (`g0`, `g1`, given in the goal). So
+*does* have is the target nodes (`g0`, `g1`, given in the goal). So
 "decision-relevant" is computable from its own beliefs as **edges on paths into the
-target genes under the current posterior**. Not circular: the phenotype definition
+target nodes under the current posterior**. Not circular: the state definition
 was given, not discovered.
 
 Say this explicitly in the system prompt: spend credits where uncertainty affects
@@ -243,7 +299,7 @@ hypothesis "j regulates i". Start uniform, or with a sparse prior
 **Update after each experiment that perturbs j and reads i:**
 
 Each hypothesis predicts a different change in i:
-- j activates i → knocking out j makes i fall, overexpressing j makes i rise
+- j activates i → clamping j to zero makes i fall, clamping j high makes i rise
 - j represses i → the opposite
 - no edge → i does not move
 
@@ -291,12 +347,12 @@ to decide from.
 
 ## 7. `plan.py` — robust intervention
 
-1. **Enumerate candidates:** all single knockouts, single overexpressions, and all
-   pairs. With 12 genes that is ~12 + 12 + 132 — runs on sampled networks, costs
+1. **Enumerate candidates:** all single clamp_zero, single clamp_high, and all
+   pairs. With 12 nodes that is ~12 + 12 + 132 — runs on sampled networks, costs
    nothing.
 2. **Sample ~20 networks** from the posterior.
-3. **Simulate each candidate** from the disease state on each sampled network.
-4. **Score by fraction of sampled networks in which it reaches the healthy basin**,
+3. **Simulate each candidate** from the fault state on each sampled network.
+4. **Score by fraction of sampled networks in which it reaches the target basin**,
    tie-broken by smallest intervention set.
 5. Return the top candidate for `apply_intervention`.
 
@@ -306,8 +362,8 @@ Scoring across samples asks "does this work in most worlds consistent with what 
 know?" instead of "does this work in the one world I happen to believe in?".
 
 **The transient-release test.** After a successful intervention, release the clamp
-and keep integrating. If the system stays in the healthy attractor, the push did not
-need to be permanent — its own feedback holds it. Show this. It is the Yamanaka
+and keep integrating. If the system stays in the target attractor, the push did not
+need to be permanent — its own feedback holds it. Show this. It is the core
 point and it is the strongest single moment available.
 
 ---
@@ -323,7 +379,7 @@ point and it is the strongest single moment available.
 
 Showing both is the point:
 
-> Global F1 0.62 — it never mapped the whole cell.
+> Global F1 0.62 — it never mapped the whole system.
 > F1 on the edges that control the switch: 0.91. It spent its budget where it
 > mattered.
 
@@ -348,7 +404,7 @@ reason otherwise — networkx + matplotlib for the graph, no frontend code.
    immediately — the agent's lines then grow toward and past a visible target.
 3. **Reasoning, streaming as text.** Nearly free, already in the log, and it is what
    makes this read as an agent rather than a script.
-4. **Before/after cell state.** Two bar charts of gene expression, disease vs healthy.
+4. **Before/after system state.** Two bar charts of node signals, fault vs target.
 
 **Skip:** animated transitions, custom styling, interactive panels beyond a seed
 picker, anything with a build step. No React.
@@ -359,12 +415,12 @@ picker, anything with a build step. No React.
 
 | Time | Work | Checkpoint |
 |---|---|---|
-| 12:00–12:30 | Grok tool-calling loop, one trivial tool, event log skeleton | Agent calls a tool and the call is logged |
-| 12:30–13:30 | `sim.py`: toggle-switch network, Hill dynamics, noise, perturbations | Both attractors verified stable; knockout changes the steady state |
+| 12:00–12:30 | Anthropic tool-calling loop, one trivial tool, event log skeleton | Agent calls a tool and the call is logged |
+| 12:30–13:30 | `sim.py`: toggle-switch network, Hill dynamics, noise, perturbations | Both attractors verified stable; clamp_zero changes the steady state |
 | 13:30–14:15 | `tools.py` + credit accounting + `truth.py` both scores | Tools callable; refusal string returned at zero credits |
 | 14:15–15:00 | `infer.py`: posterior update + `score_candidates` | Both F1s rise when fed scripted experiments; posterior sharpens |
 | 15:00–16:00 | Full agent loop, system prompt, context summarization | A complete discovery run finishes under 3 minutes |
-| 16:00–16:45 | `plan.py`: robust intervention + apply + transient release | End-to-end run reaches the healthy attractor |
+| 16:00–16:45 | `plan.py`: robust intervention + apply + transient release | End-to-end run reaches the target attractor |
 | 16:45–17:15 | `ui.py` | Four panels render from the log |
 | 17:15–18:00 | Rehearse, record backup video, fix the one thing that breaks | Video exists |
 
@@ -381,29 +437,36 @@ principled. Do not let it block the agent loop.
 
 ## 11. Demo runsheet (2 minutes, 20:00)
 
-1. **First 10 seconds — the result, not the method.** Before/after: cell stuck in the
-   disease state, then the cell in the healthy state. "An AI agent did this without
-   being told how the cell works."
-2. **The setup.** Hidden network, 12 genes, synthetic names so nothing is recalled
+1. **First 10 seconds — the result, not the method.** Before/after: system stuck in the
+   fault state, then the system in the target state. "An AI agent did this without
+   being told how the system works."
+2. **The setup.** Hidden network, 12 nodes, synthetic names so nothing is recalled
    from training, 20 credits. Judge picks the seed.
 3. **Run it live.** Graph fills in and firms up, reasoning streams, the agent spends
    4 credits on a time series and says why. Point at the baseline line going nowhere:
-   *it cannot even afford to look at every gene once.*
+   *it cannot even afford to look at every node once.*
 4. **The two F1 lines.** Global stalls, decision-relevant climbs. "It never mapped
-   the whole cell — it mapped what it needed."
+   the whole system — it mapped what it needed."
 5. **The intervention.** It plans on its own incomplete map, spends real credits,
    applies it. **If it fails, that is the best moment — let it.** The agent diagnoses
    why and replans.
-6. **Transient release.** The push is removed and the cell stays healthy.
-7. **Close.** Twenty experiments instead of thousands. Every wet-lab experiment costs
-   real money and weeks, and this loop is lab-agnostic — swap the simulator for a
-   real lab behind the same tool interface.
+6. **Transient release.** The push is removed and the system stays in target state.
+7. **Close.** Twenty experiments instead of thousands. Every real-world experiment costs
+   real money and weeks, and this loop is domain-agnostic — swap the simulator for a
+   real system behind the same tool interface.
 
 ---
 
 ## 12. Known traps
 
 - **Agent loops on free tools** → the `MAX_TURNS` cap. Most likely live failure.
+- **Parallel tool blocks desync the credit count** → decide explicitly whether to
+  charge each block or enforce one experiment per turn.
+- **`parameters` instead of `input_schema`** in tool definitions → silent schema
+  rejection. Anthropic-specific.
+- **Model too slow for the demo** → default `claude-sonnet-5-5`; test
+  `claude-opus-5-5` in rehearsal only, and keep `claude-haiku-5-5` for cheap
+  smoke tests while debugging the loop.
 - **Run too slow** → cap credits at 20, one budgeted action per turn, summarize
   history. Design for under 3 minutes.
 - **Random network isn't bistable** → the toggle-switch core, verified at generation.
@@ -414,7 +477,7 @@ principled. Do not let it block the agent loop.
 - **Agent optimizes F1 instead of the decision** → say so explicitly in the system
   prompt, and never expose `f1_decision` to the agent.
 - **Locally right, globally wrong.** Because edges saturate, a map fitted from
-  experiments near the disease state can mispredict behaviour near the healthy
+  experiments near the fault state can mispredict behaviour near the target
   state. If the first intervention fails, this is the honest explanation — and a
   good one.
 - **Deciding at 16:45 to make the UI look nice.** Don't.
@@ -432,3 +495,7 @@ trained; the LLM is used as-is to decide and interpret, while the statistics are
 done in numpy. That hybrid split is deliberate — pure LLM agents lose to classical
 methods at experiment design (ICML 2025), and this adopts the hybrid the critics
 proposed.
+
+The model behind it is swappable by env var — the loop, the tools and the
+statistics are provider-agnostic, and the LLM is one component rather than the
+system.
