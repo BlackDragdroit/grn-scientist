@@ -114,15 +114,17 @@ def measure(net: Network, rng: np.random.Generator,
 
 
 def time_series(net: Network, rng: np.random.Generator, clamps: dict[int, float] | None,
-                duration: float, n_samples: int = 41) -> tuple[np.ndarray, np.ndarray]:
+                duration: float, sample_dt: float = 0.1) -> tuple[np.ndarray, np.ndarray]:
     """Noisy trajectory from the fault state. Clamps take effect only at t = DEAD_TIME.
 
+    Sampled every `sample_dt`, fine enough to resolve the direct-vs-indirect lag (~ln2/gamma).
     Returns (t, X) with t of shape (n_samples,) and X of shape (n_samples, n_nodes).
     """
     act, rep, Kn, nh = net.terms()
     free, level = _clamp_arrays(net.n_nodes, clamps)
-    n_steps = max(round(duration / DT), n_samples - 1)
-    sample_at = set(np.linspace(0, n_steps, n_samples).round().astype(int).tolist())
+    n_steps = max(round(duration / DT), 1)
+    every = max(round(sample_dt / DT), 1)
+    sample_at = set(range(0, n_steps + 1, every)) | {n_steps}
     dead_step = round(DEAD_TIME / DT)
 
     x = fault_state(net)

@@ -5,24 +5,22 @@ import json
 import numpy as np
 import pytest
 
-from gene_agent import sim
+from gene_agent import sim, tools
 from gene_agent.tools import BUDGET, COST, State, run_tool
 
 
-@pytest.fixture(scope="module")
-def net():
-    return State(seed=0).net
-
-
 @pytest.fixture
-def state(net):
-    s = State(seed=0)
-    s._net = net  # skip regenerating; same seed gives the same network
-    return s
+def state():
+    return State(seed=0)
 
 
-def test_net_is_deterministic_per_seed(net):
-    assert np.array_equal(State(seed=0).net.W, net.W)
+def test_net_is_fixed_by_the_seed_alone():
+    a = State(seed=0)
+    a.rng.random()
+    tools._NETWORKS.clear()
+    b = State(seed=0)
+    assert np.array_equal(a.net.W, b.net.W) and np.allclose(a.net.K, b.net.K)
+    assert State(seed=0).rng.random() == b.rng.random()
 
 
 @pytest.mark.parametrize("name,args", [
@@ -70,10 +68,17 @@ def test_time_series_is_compact(state):
     out = run_tool(state, "time_series", {"node": "g2", "mode": "zero", "duration": 10})
     assert out.cost == COST["time_series"]
     c = out.content
-    assert set(c) >= {"responders", "unchanged", "final_values"}
-    assert all(set(r) == {"node", "change", "t_half"} for r in c["responders"])
-    assert [r["t_half"] for r in c["responders"]] == sorted(r["t_half"] for r in c["responders"])
+    assert set(c) >= {"onset", "change", "response_order", "final_values"}
+    assert c["onset"]["g2"] == 0.0 and set(c["change"]) == set(c["response_order"])
+    order = [c["onset"][n] for n in c["response_order"]]
+    assert order == sorted(order)
     assert len(json.dumps(c)) < 1500
+
+
+def test_direct_target_moves_before_downstream_node(state):
+    out = run_tool(state, "time_series", {"node": "g8", "mode": "zero"})  # seed 0: g8 -> g0 -> g3
+    onset = out.content["onset"]
+    assert onset["g0"] is not None and onset["g3"] is not None and onset["g0"] < onset["g3"]
 
 
 def test_apply_intervention_reports_states_and_success(state):

@@ -34,22 +34,26 @@ class State:
     report: str | None = None
     history: list[dict[str, Any]] = field(default_factory=list)  # compact experiment summaries
     rng: np.random.Generator = field(init=False)
-    _net: sim.Network | None = field(default=None, init=False, repr=False)
+    net: sim.Network = field(init=False, repr=False)  # the hidden network
 
     def __post_init__(self) -> None:
-        # The one seeded generator every random draw goes through.
+        # The one seeded generator every random draw goes through. The hidden network is
+        # its first draw, so the seed alone fixes it.
         self.rng = np.random.default_rng(self.seed)
+        key = (self.seed, self.n_nodes)
+        if key not in _NETWORKS:
+            net = sim.generate_network(self.rng, self.n_nodes)
+            _NETWORKS[key] = (net, self.rng.bit_generator.state)
+        self.net, rng_state = _NETWORKS[key]
+        self.rng.bit_generator.state = rng_state
 
     @property
     def nodes(self) -> list[str]:
         return [f"g{i}" for i in range(self.n_nodes)]
 
-    @property
-    def net(self) -> sim.Network:
-        """The hidden network, generated from `rng` on first use (before any noise draw)."""
-        if self._net is None:
-            self._net = sim.generate_network(self.rng, self.n_nodes)
-        return self._net
+
+# (seed, n_nodes) -> (network, rng state right after generating it). Generation takes seconds.
+_NETWORKS: dict[tuple[int, int], tuple[sim.Network, dict[str, Any]]] = {}
 
 
 def charge(state: State, action: str) -> str | None:
@@ -192,9 +196,11 @@ register(Tool(
 # one-line "summary". The model only ever sees the compact tool result.
 
 MODES = {"zero": 0.0, "high": sim.X_MAX}
-MAX_INTERVENTION_SIZE = 3
-TS_DURATION = (2.0, 40.0)
-TS_TAIL = 5  # samples averaged for a time series' final value
+MAX_INTERVENTION_SIZE = 2
+TS_DURATION = (2.0, 30.0)
+TS_DEFAULT_DURATION = 10.0
+TS_TAIL = 10  # samples averaged for a time series' final value
+TS_PERSIST = 3  # onset needs the smoothed signal beyond threshold for this many samples
 
 MODE_SCHEMA = {"type": "string", "enum": list(MODES),
                "description": "zero = clamp the node to 0; high = clamp it to its maximum level."}
@@ -284,7 +290,16 @@ def _double(state: State, node_a: str, node_b: str, mode_a: str, mode_b: str) ->
     return _steady_experiment(state, "double", clamps)
 
 
-def _time_series(state: State, node: str, mode: str, duration: float = 15.0) -> dict[str, Any]:
+def _onset(tp: np.ndarray, dev: np.ndarray, thr: float) -> float | None:
+    """First time the deviation stays beyond thr for TS_PERSIST consecutive samples."""
+    beyond = np.abs(dev) > thr
+    run = np.convolve(beyond, np.ones(TS_PERSIST, dtype=int), mode="valid") == TS_PERSIST
+    hits = np.nonzero(run)[0]
+    return round(float(tp[hits[0]]), 2) if len(hits) else None
+
+
+def _time_series(state: State, node: str, mode: str,
+                 duration: float = TS_DEFAULT_DURATION) -> dict[str, Any]:
     j = _idx(node)
     clamps = {j: MODES[mode]}
     t, X = sim.time_series(state.net, state.rng, clamps, float(duration))
@@ -292,41 +307,42 @@ def _time_series(state: State, node: str, mode: str, duration: float = 15.0) -> 
     pre = X[pre_rows].mean(0)
     end = X[-TS_TAIL:].mean(0)
     change = end - pre
-    thr = 3 * sim.SIGMA * np.sqrt(1 / pre_rows.sum() + 1 / TS_TAIL)
+    change_thr = 3 * sim.SIGMA * np.sqrt(1 / pre_rows.sum() + 1 / TS_TAIL)
 
     post = ~pre_rows
     tp = t[post] - sim.DEAD_TIME
     Xp = X[post]
     smooth = np.vstack([Xp[:1], (Xp[:-2] + Xp[1:-1] + Xp[2:]) / 3, Xp[-1:]])
-    responders = []
-    for i in range(state.n_nodes):
-        if i == j or abs(change[i]) <= thr:
-            continue
-        crossed = np.sign(change[i]) * (smooth[:, i] - (pre[i] + change[i] / 2)) > 0
-        not_yet = np.nonzero(~crossed)[0]
-        k = 0 if len(not_yet) == 0 else min(not_yet[-1] + 1, len(tp) - 1)
-        responders.append({"node": _name(i), "change": round(float(change[i]), 2),
-                           "t_half": round(float(tp[k]), 2)})
-    responders.sort(key=lambda r: r["t_half"])
+    onset: dict[str, float | None] = {}
+    for i, name in enumerate(state.nodes):
+        if i == j:
+            onset[name] = 0.0
+        elif abs(change[i]) > change_thr:
+            onset[name] = _onset(tp, smooth[:, i] - pre[i], 3 * sim.SIGMA)
+        else:
+            onset[name] = None
+    responders = sorted((n for n, v in onset.items() if v is not None and n != node),
+                        key=lambda n: onset[n])
+    changed = {n: round(float(change[_idx(n)]), 2) for n in responders}
 
     label = f"time_series {_label(clamps)} for {float(duration):g}"
-    order = ", ".join(f"{r['node']}({r['change']:+.2f} @ {r['t_half']})" for r in responders)
+    order = ", ".join(f"{n}({changed[n]:+.2f} @ {onset[n]})" for n in responders)
     state.history.append({
         "kind": "time_series", "clamps": clamps, "values": end,
-        "values_sd": sim.SIGMA / np.sqrt(TS_TAIL), "pre": pre,
-        "t_half": {r["node"]: r["t_half"] for r in responders},
+        "values_sd": sim.SIGMA / np.sqrt(TS_TAIL), "pre": pre, "onset": onset,
         "summary": f"{label}: responders in order {order or 'none'}",
     })
     return {
         "experiment": label,
         "perturbation_takes_effect_at": sim.DEAD_TIME,
-        "responders": responders,
-        "unchanged": [n for i, n in enumerate(state.nodes)
-                      if i != j and n not in {r["node"] for r in responders}],
+        "onset": onset,
+        "change": changed,
+        "response_order": responders,
         "final_values": dict(zip(state.nodes, _round(end))),
-        "note": ("change = final minus pre-perturbation level; t_half = time after the "
-                 "perturbation for the node to cover half its change. Direct targets of the "
-                 "clamped node respond first; nodes further downstream lag."),
+        "note": ("onset = time after the perturbation takes effect until the node clearly "
+                 "moves (null = did not move; the clamped node is 0). change = final minus "
+                 "pre-perturbation level. Direct targets of the clamped node move first; nodes "
+                 "further downstream lag."),
     }
 
 
@@ -364,7 +380,7 @@ def _validate_double(state: State, node_a: Any = None, node_b: Any = None,
 
 
 def _validate_time_series(state: State, node: Any = None, mode: Any = None,
-                          duration: Any = 15.0, **_: Any) -> str | None:
+                          duration: Any = TS_DEFAULT_DURATION, **_: Any) -> str | None:
     lo, hi = TS_DURATION
     if not isinstance(duration, int | float) or not lo <= duration <= hi:
         return f"duration must be a number in [{lo:g}, {hi:g}]. No credits charged."
@@ -434,13 +450,13 @@ register(Tool(
 register(Tool(
     name="time_series",
     description=("Clamp one node (zero or high) and follow every node over time from a fresh "
-                 "fault state. Returns, per responding node, its total change and how fast it "
-                 "responded, which separates direct targets from downstream ones. Target nodes "
-                 "cannot be clamped. 4 credits."),
+                 "fault state. Returns, per node, when it started to move (onset) and its total "
+                 "change: the order of onsets separates direct targets from downstream ones. "
+                 "Target nodes cannot be clamped. 4 credits."),
     properties={"node": NODE_SCHEMA, "mode": MODE_SCHEMA,
                 "duration": {"type": "number", "minimum": TS_DURATION[0],
                              "maximum": TS_DURATION[1],
-                             "description": "How long to follow the system. Default 15."}},
+                             "description": "How long to follow the system. Default 10."}},
     required=("node", "mode"),
     fn=_time_series,
     cost_key="time_series",
