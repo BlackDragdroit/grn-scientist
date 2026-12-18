@@ -47,10 +47,12 @@ def _clamp_key(clamps: dict[int, float]) -> tuple[tuple[int, float], ...]:
 
 def _history_flags(history: list[dict[str, Any]] | None,
                    ) -> tuple[dict[tuple[tuple[int, float], ...], int],
+                              set[tuple[tuple[int, float], ...]],
                               set[tuple[tuple[int, float], ...]]]:
-    """Clamp sets observed in the target state (experiment index) and failed applies."""
+    """Clamp sets observed in the target state, failed applies, and tests that did not flip."""
     observed: dict[tuple[tuple[int, float], ...], int] = {}
     failed: set[tuple[tuple[int, float], ...]] = set()
+    missed: set[tuple[tuple[int, float], ...]] = set()
     for n, h in enumerate(history or [], start=1):
         raw = h.get("clamps") or {}
         if not raw:
@@ -67,7 +69,10 @@ def _history_flags(history: list[dict[str, Any]] | None,
             flipped = vals is not None and sim.in_target(vals)
         if flipped:
             observed.setdefault(key, n)
-    return observed, failed
+        else:
+            missed.add(key)
+    missed -= set(observed)
+    return observed, failed, missed
 
 
 def _entry_key(entry: dict[str, Any]) -> tuple[tuple[int, float], ...]:
@@ -98,7 +103,7 @@ def rank_interventions(P: np.ndarray, rng: np.random.Generator,
         released = sim.steady_state_batch(net, after, [None] * len(cands))
         hits += _in_target_rows(released)
         margin += released[:, 1] - released[:, 0]
-    observed, failed = _history_flags(history)
+    observed, failed, missed = _history_flags(history)
     ranked = []
     for clamps, hit, mar in zip(cands, hits, margin):
         key = _clamp_key(clamps)
@@ -109,12 +114,22 @@ def rank_interventions(P: np.ndarray, rng: np.random.Generator,
         }
         if key in observed and key not in failed:
             row["evidence"] = f"observed in experiment {observed[key]}"
+        elif key in missed:
+            row["evidence"] = "tested, no flip"
         ranked.append(row)
     ranked.sort(key=lambda r: (-r["success_fraction"], len(r["clamps"]), -r["margin"]))
     if history:
+        def _band(row: dict[str, Any]) -> int:
+            key = _entry_key(row)
+            if key in failed:
+                return 3
+            if key in observed:
+                return 0
+            if key in missed:
+                return 2  # evidence against: below clamps not yet tested
+            return 1
         ranked.sort(key=lambda r: (
-            2 if _entry_key(r) in failed else (0 if _entry_key(r) in observed else 1),
-            -r["success_fraction"], len(r["clamps"]), -r["margin"],
+            _band(r), -r["success_fraction"], len(r["clamps"]), -r["margin"],
         ))
     return ranked
 

@@ -97,6 +97,17 @@ def test_direct_target_moves_before_downstream_node(state):
     assert onset["g0"] is not None and onset["g3"] is not None and onset["g0"] < onset["g3"]
 
 
+def test_paid_result_says_discover_while_credits_remain(state):
+    out = run_tool(state, "measure_steady_state", {"rationale": "baseline"})
+    assert out.content["next"] == "discover"
+
+
+def test_next_switches_to_confirm_at_seven_credits(state):
+    state.credits = 7
+    out = run_tool(state, "clamp_zero", {"node": "g5", "rationale": "g5 high; test g0"})
+    assert out.content["next"].startswith("confirm:")
+
+
 def test_apply_intervention_reports_states_and_success(state):
     win = next((j, m) for j in range(2, 12) for m, lvl in (("zero", 0.0), ("high", sim.X_MAX))
                if sim.intervene(state.net, {j: lvl})["success"])

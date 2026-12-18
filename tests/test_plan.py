@@ -58,6 +58,19 @@ def test_observed_flip_ranks_first_with_evidence():
     assert got in observed
 
 
+def test_tested_clamp_without_a_flip_ranks_below_untested():
+    s = State(seed=0)
+    miss = next(j for j in range(2, 12)
+                if not sim.intervene(s.net, {j: 0.0})["success"])
+    run_tool(s, "clamp_zero", {"node": f"g{miss}", "rationale": "test"})
+    P = infer.posterior(s.history, s.n_nodes)
+    ranked = plan.rank_interventions(P, np.random.default_rng(0), history=s.history)
+    missed = {"clamps": [{"node": f"g{miss}", "mode": "zero"}]}
+    idx = next(i for i, row in enumerate(ranked) if row["clamps"] == missed["clamps"])
+    assert ranked[idx].get("evidence") == "tested, no flip"
+    assert any(row.get("evidence") != "tested, no flip" for row in ranked[:idx])
+
+
 def test_failed_apply_ranks_last_and_is_not_recommended():
     s = State(seed=0)
     fail = next(j for j in range(2, 12)

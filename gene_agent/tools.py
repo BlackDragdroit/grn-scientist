@@ -142,7 +142,36 @@ def run_tool(state: State, name: str, args: dict[str, Any]) -> ToolOutcome:
             return ToolOutcome(refusal, is_error=True)
 
     result = tool.fn(state, **args)
+    # Paid results tell the agent what phase the budget is in. The prompt rule alone
+    # was skipped on seed 9: discovery continued past 7 credits and the one lever was never tested.
+    if tool.cost_key and isinstance(result, dict):
+        result = {**result, "next": next_hint(state)}
     return ToolOutcome(result, cost=tool.cost)
+
+
+def _clamp_phrase(clamps: dict[Any, Any]) -> str:
+    bits = []
+    for j, level in sorted(clamps.items(), key=lambda kv: int(kv[0])):
+        mode = "zero" if float(level) == 0.0 else "high"
+        bits.append(f"clamp_{mode}(g{int(j)})")
+    return " + ".join(bits) if bits else "that clamp set"
+
+
+def next_hint(state: State) -> str:
+    """One short instruction from credits and whether a flip has been observed."""
+    if any(h.get("kind") == "apply_intervention" and h.get("success") for h in state.history):
+        return "report: call write_report"
+    flip = None
+    for h in state.history:
+        if h.get("in_target_state_while_clamped") and h.get("clamps"):
+            flip = h
+    if flip is not None:
+        return ("apply: simulate_intervention then apply_intervention on "
+                + _clamp_phrase(flip["clamps"]))
+    if state.credits <= 7:
+        return ("confirm: call plan_intervention, then run its top single-clamp "
+                "candidate that you have not tested yet")
+    return "discover"
 
 
 def _check_nodes(state: State, args: dict[str, Any]) -> str | None:

@@ -54,6 +54,8 @@ empty labels such as "probe", "top score", or "test for effect".
 clamp_high a node that is currently low. Clamping a node that is already at that level barely \
 moves it and wastes credits.
 - You also have a limited number of turns, shown in every tool result. Free tools still use turns.
+- Paid experiment results include a next field. Follow it unless you have a specific reason not to, \
+and say that reason in the rationale.
 
 Phases:
 1. Discover. Start with measure_steady_state (repeat once so the baseline is stable). Then use \
