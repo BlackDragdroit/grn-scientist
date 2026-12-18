@@ -8,11 +8,15 @@ const POLL_MS = 500;
 const state = {
   records: [],
   logName: "",
+  runId: "",
   follow: true,
   paused: false,
   stepIndex: -1,
   light: false,
   typedFor: "",
+  faultLevels: null,
+  playTimer: 0,
+  runBusy: false,
   edgeEls: new Map(),
   prevEdges: new Map(),
 };
@@ -375,42 +379,96 @@ function chipClass(step) {
   return "";
 }
 
+function plainAction(step) {
+  const args = step.args || {};
+  if (step.action === "measure_steady_state") return "Measure the cell";
+  if (step.action === "clamp_zero") return `Knock out ${args.node || "a gene"}`;
+  if (step.action === "clamp_high") return `Overexpress ${args.node || "a gene"}`;
+  if (step.action === "double") {
+    return `${clampPhrase(args.node_a, args.mode_a)} and ${clampPhrase(args.node_b, args.mode_b)}`;
+  }
+  if (step.action === "time_series") {
+    return `${clampPhrase(args.node, args.mode || "zero")}, watched over time`;
+  }
+  if (step.action === "score_candidates" || step.action === "get_beliefs") return "Update the believed links";
+  if (step.action === "plan_intervention") return "Choose a treatment";
+  if (step.action === "simulate_intervention") return `Simulate ${treatmentPhrase(args)}`;
+  if (step.action === "apply_intervention") return `Apply ${treatmentPhrase(args)}, then let go`;
+  if (step.action === "write_report") return "Reveal what was hidden";
+  return captionAction(step);
+}
+
+function guideText(step, steps, end, index) {
+  if (!steps.length && !runStart(state.records)) {
+    return "Waiting for a run. Press New run to start from a fresh disease cell.";
+  }
+  if (index < 0 || !step) {
+    return "The cell is stuck: g0 is high and g1 is low. The links between the 12 genes are hidden. The agent has 20 credits to find a treatment that flips the cell and keeps it flipped after release.";
+  }
+  if (end && index === steps.length - 1) {
+    return "The hidden network is revealed. Green arrows were right, red had the wrong sign, and dashed arrows were missed. The agent needed the lever that flips the cell, not a perfect map.";
+  }
+  if (step.action === "measure_steady_state") {
+    return "It measures every gene without changing the cell. That costs 1 credit and shows the disease state.";
+  }
+  if (step.action === "clamp_zero" || step.action === "clamp_high" || step.action === "double" || step.action === "time_series") {
+    return "Knockout forces a gene to 0. Overexpression forces it high. The other genes then settle, and a moved gene gets an up or down mark on the graph.";
+  }
+  if (step.action === "plan_intervention" || step.action === "simulate_intervention") {
+    return "It picks the treatment most likely to flip g0 and g1, including across networks that still fit the evidence.";
+  }
+  if (step.action === "apply_intervention") {
+    return "It applies the treatment, then releases it. The cure counts only if the cell stays healthy after release.";
+  }
+  if (step.action === "write_report") {
+    return "The run is over. The next view reveals which believed arrows matched the hidden network.";
+  }
+  return "It updates which links it believes in. Blue means activates, orange means represses, and a fainter arrow means it is less sure.";
+}
+
 function renderPanel(records, steps, index) {
   const start = runStart(records);
   const end = runEnd(records);
   const step = index >= 0 ? steps[index] : null;
   document.getElementById("log-name").textContent = state.logName || "waiting for a log";
-  document.getElementById("phase-label").textContent = end ? "reveal" : step ? "live" : "idle";
+  document.getElementById("phase-label").textContent = state.paused ? "paused" : end && index === steps.length - 1 ? "reveal" : step ? "watching" : "disease state";
+  document.getElementById("guide").textContent = guideText(step, steps, end, index);
 
   const credits = step && step.credits_left != null ? Number(step.credits_left) : BUDGET;
   document.getElementById("credit-num").textContent = String(credits);
   document.getElementById("credit-fill").style.width = `${(credits / BUDGET) * 100}%`;
 
   if (!step) {
-    document.getElementById("step-kicker").textContent = start ? `Seed ${start.seed}` : "No step yet";
-    document.getElementById("step-action").textContent = "Stand by";
-    document.getElementById("rationale").textContent = "";
+    document.getElementById("step-kicker").textContent = start ? `Seed ${start.seed} · disease state` : "Disease state";
+    document.getElementById("step-action").textContent = "Before any experiment";
+    document.getElementById("rationale").textContent = "g0 is high, g1 is low, and nothing has been clamped yet.";
+    state.typedFor = "";
   } else {
-    const cost = step.cost == null ? "" : ` · ${step.cost} credits`;
-    document.getElementById("step-kicker").textContent = `Step ${step.step}${cost}`;
-    document.getElementById("step-action").textContent = captionAction(step);
+    const cost = step.cost == null ? "" : ` · ${step.cost} ${Number(step.cost) === 1 ? "credit" : "credits"}`;
+    document.getElementById("step-kicker").textContent = `Step ${step.step} · ${captionAction(step)}${cost}`;
+    document.getElementById("step-action").textContent = plainAction(step);
     const said = step.reasoning || (step.args && step.args.summary) || (step.result && step.result.summary) || "";
-    typeRationale(said, `${state.logName}:${step.step}`);
+    typeRationale(said, `${state.runId}:${step.step}`);
   }
 
-  const vals = latestValues(steps, index);
+  const measured = index >= 0 ? latestValues(steps, index) : null;
+  const vals = measured || state.faultLevels;
   setBar("g0", vals ? vals[0] : null);
   setBar("g1", vals ? vals[1] : null);
 
   const timeline = document.getElementById("timeline");
   timeline.innerHTML = "";
   steps.forEach((item, idx) => {
-    const chip = document.createElement("span");
+    const chip = document.createElement("button");
+    chip.type = "button";
     const flipped = item.result && item.result.in_target_state_while_clamped;
     chip.className = `chip ${chipClass(item)}${flipped ? " flip" : ""}${idx === index ? " current" : ""}`;
     chip.textContent = String(item.step);
+    chip.title = `Step ${item.step}: ${captionAction(item)}`;
+    chip.addEventListener("click", () => showStep(idx));
     timeline.appendChild(chip);
   });
+  syncControls(steps.length);
 
   const ending = document.getElementById("ending");
   if (end && index === steps.length - 1) {
@@ -426,14 +484,26 @@ function renderPanel(records, steps, index) {
   }
 }
 
+function clampPhrase(node, mode) {
+  const name = node || "a gene";
+  return mode === "zero" || mode === "low" ? `knockout ${name}` : `overexpression ${name}`;
+}
+
+function treatmentPhrase(args) {
+  const bits = (args.clamps || []).map((c) => clampPhrase(c.node, c.mode));
+  return bits.length ? bits.join(" and ") : "the treatment";
+}
+
 function captionAction(step) {
   const args = step.args || {};
-  if (step.action === "clamp_zero" || step.action === "clamp_high" || step.action === "time_series") {
-    return `${step.action}(${args.node || ""})`;
+  if (step.action === "clamp_zero") return `knockout ${args.node || ""}`.trim();
+  if (step.action === "clamp_high") return `overexpression ${args.node || ""}`.trim();
+  if (step.action === "time_series") return `${clampPhrase(args.node, args.mode || "zero")} over time`;
+  if (step.action === "double") {
+    return `${clampPhrase(args.node_a, args.mode_a)} and ${clampPhrase(args.node_b, args.mode_b)}`;
   }
   if (step.action === "apply_intervention" || step.action === "simulate_intervention") {
-    const bits = (args.clamps || []).map((c) => `${c.node} ${c.mode}`);
-    return `${step.action} ${bits.join(" + ")}`;
+    return `${step.action} ${treatmentPhrase(args)}`;
   }
   return step.action || "step";
 }
@@ -459,10 +529,14 @@ function setBar(name, value) {
   bar.style.height = `${pct}%`;
 }
 
+function renderLegend(graded) {
+  document.getElementById("legend-belief").classList.toggle("hidden", graded);
+  document.getElementById("legend-graded").classList.toggle("hidden", !graded);
+}
+
 function render() {
   const records = state.records;
   const steps = stepsOf(records);
-  if (state.follow && !state.paused) state.stepIndex = steps.length - 1;
   if (state.stepIndex >= steps.length) state.stepIndex = steps.length - 1;
   const index = state.stepIndex;
   const step = index >= 0 ? steps[index] : null;
@@ -488,8 +562,9 @@ function render() {
   }
   renderEdges(edges, learned, testing, graded);
   renderNodes(step, steps, index);
+  renderLegend(graded);
   renderPanel(records, steps, index);
-  let cellStep = step;
+  let cellStep = null;
   for (let k = index; k >= 0; k -= 1) {
     const action = steps[k].action || "";
     if (action.startsWith("clamp") || action === "double" || action === "time_series"
@@ -498,7 +573,8 @@ function render() {
       break;
     }
   }
-  playCell(cellStep, start, graded);
+  if (cellStep) playCell(cellStep, start, graded);
+  else playFault(start);
 }
 
 const cell = {
@@ -535,6 +611,55 @@ function outgoingEdges(trueEdges) {
 
 function hue(i) {
   return `hsl(${(i * 29) % 360} 70% 62%)`;
+}
+
+function phaseLabel(phase, clamps) {
+  if (phase === "before") return "disease state";
+  if (phase === "released") return "released";
+  if (phase === "clamped") {
+    const holds = Object.entries(clamps || {});
+    if (holds.length === 1) {
+      const [node, level] = holds[0];
+      return Number(level) === 0 ? `knockout g${node}` : `overexpression g${node}`;
+    }
+    if (holds.length > 1) {
+      return holds.map(([node, level]) => (Number(level) === 0 ? `knockout g${node}` : `overexpression g${node}`)).join(", ");
+    }
+    return "holding a gene";
+  }
+  return phase || "disease state";
+}
+
+async function playFault(start) {
+  cell.reveal = false;
+  cell.truth = (start && start.true_edges) || [];
+  cell.outgoing = outgoingEdges(cell.truth);
+  if (!start) return;
+  const params = new URLSearchParams(window.location.search);
+  const name = params.get("name") || "";
+  const key = `${state.runId}:fault`;
+  if (cell.key === key) return;
+  cell.key = key;
+  const query = new URLSearchParams({ step: "0" });
+  if (name) query.set("name", name);
+  try {
+    const res = await fetch(`/api/cell?${query}`, { cache: "no-store" });
+    if (!res.ok || cell.key !== key) return;
+    const data = await res.json();
+    if (!Array.isArray(data.x) || data.x.length === 0) return;
+    cell.frames = data;
+    cell.frame = 0;
+    cell.playing = false;
+    cell.last = 0;
+    cell.particles = [];
+    state.faultLevels = data.x[0];
+    if (state.stepIndex < 0) {
+      setBar("g0", state.faultLevels[0]);
+      setBar("g1", state.faultLevels[1]);
+    }
+  } catch (err) {
+    console.error(err);
+  }
 }
 
 async function playCell(step, start, graded) {
@@ -577,8 +702,8 @@ function spawn(i, prod, gamma, clamps) {
     i,
     x: home.x + (Math.random() - 0.5) * 14,
     y: home.y + (Math.random() - 0.5) * 14,
-    vx: (Math.random() - 0.5) * 0.8,
-    vy: (Math.random() - 0.5) * 0.8,
+    vx: (Math.random() - 0.5) * 0.35,
+    vy: (Math.random() - 0.5) * 0.35,
     life: 1,
     decay: 0.004 + 0.004 * (gamma[i] || 1),
     target: link ? link.target : null,
@@ -610,35 +735,48 @@ function drawCell(now) {
   ctx.beginPath();
   ctx.ellipse(260, 270, 210, 190, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = "rgba(230, 238, 248, 0.35)";
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+  ctx.lineWidth = 2;
   ctx.stroke();
-  ctx.fillStyle = "rgba(8, 14, 24, 0.55)";
+  ctx.fillStyle = "rgba(0, 0, 0, 0.38)";
   ctx.beginPath();
   ctx.ellipse(260, 250, 108, 96, 0, 0, Math.PI * 2);
   ctx.fill();
+
+  for (let source = 0; source < N; source += 1) {
+    const from = locus(source);
+    for (const link of cell.outgoing[source] || []) {
+      const to = locus(link.target);
+      ctx.strokeStyle = link.sign > 0 ? "rgba(126, 173, 212, 0.34)" : "rgba(208, 146, 88, 0.34)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
+      ctx.stroke();
+    }
+  }
 
   const gamma = (data && data.gamma) || [];
   if (data && data.x && data.x.length) {
     for (let i = 0; i < N; i += 1) spawn(i, prod, gamma, clamps);
   }
   for (const p of cell.particles) {
-    p.x += p.vx + (Math.random() - 0.5) * 0.7;
-    p.y += p.vy + (Math.random() - 0.5) * 0.7;
+    p.x += p.vx + (Math.random() - 0.5) * 0.25;
+    p.y += p.vy + (Math.random() - 0.5) * 0.25;
     const dx = p.x - 260;
     const dy = p.y - 270;
     if ((dx * dx) / (200 * 200) + (dy * dy) / (180 * 180) > 1) {
       p.vx *= -1;
       p.vy *= -1;
     }
-    if (cell.reveal && p.target != null) {
+    if (p.target != null) {
       const dest = locus(p.target);
-      p.x += (dest.x - p.x) * 0.045;
-      p.y += (dest.y - p.y) * 0.045;
+      p.x += (dest.x - p.x) * 0.06;
+      p.y += (dest.y - p.y) * 0.06;
     }
     p.life -= p.decay;
-    const color = cell.reveal && p.sign
-      ? (p.sign > 0 ? "#4c9be8" : "#e08a3c")
+    const color = p.sign
+      ? (p.sign > 0 ? "#7eadd4" : "#d09258")
       : hue(p.i);
     ctx.globalAlpha = Math.max(0, p.life);
     ctx.shadowColor = color;
@@ -657,19 +795,19 @@ function drawCell(now) {
     const held = clamps[String(i)];
     const glow = i < 2 ? 22 : 15;
     ctx.beginPath();
-    ctx.fillStyle = i < 2 ? "#e6c15a" : "#d5deea";
-    if (held === 0) ctx.fillStyle = "#6d7786";
-    if (held && held > 1) ctx.fillStyle = "#fff1b8";
+    ctx.fillStyle = i < 2 ? "#d4b36a" : "#ececec";
+    if (held === 0) ctx.fillStyle = "#6a6a6a";
+    if (held && held > 1) ctx.fillStyle = "#f3e2b0";
     ctx.arc(p.x, p.y, glow, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = "#101820";
+    ctx.fillStyle = "#171717";
     ctx.font = i < 2 ? "18px Consolas, monospace" : "15px Consolas, monospace";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(`g${i}`, p.x, p.y + 1);
   }
 
-  document.getElementById("cell-phase").textContent = phase;
+  document.getElementById("cell-phase").textContent = phaseLabel(phase, clamps);
   if (cell.playing && data && data.x.length) {
     const span = 5000;
     const dt = span / Math.max(1, data.x.length - 1);
@@ -695,35 +833,178 @@ async function poll() {
     const records = await res.json();
     if (!Array.isArray(records)) return;
     const label = name || "newest log";
-    const changed = records.length !== state.records.length || label !== state.logName;
+    const start = runStart(records);
+    const runId = (start && start.run_id) || label;
+    const changed = records.length !== state.records.length || label !== state.logName || runId !== state.runId;
+    const fresh = runId !== state.runId;
     state.records = records;
     state.logName = label;
+    if (fresh) {
+      state.runId = runId;
+      state.stepIndex = -1;
+      state.follow = true;
+      state.paused = false;
+      state.faultLevels = null;
+      state.typedFor = "";
+      cell.key = "";
+      clearPlay();
+    }
     if (changed) render();
+    if (fresh || (state.follow && !state.paused)) schedulePlay();
+  } catch (err) {
+    console.error(err);
+  }
+  pollRun();
+}
+
+function clearPlay() {
+  if (state.playTimer) window.clearTimeout(state.playTimer);
+  state.playTimer = 0;
+}
+
+function dwellMs(step) {
+  if (!step) return 4200;
+  if (step.action === "apply_intervention") return 7000;
+  if (step.action === "write_report") return 5200;
+  return 3000;
+}
+
+function schedulePlay() {
+  if (state.playTimer || state.paused || !state.follow) return;
+  const steps = stepsOf(state.records);
+  if (state.stepIndex < 0 && !steps.length) return;
+  const atEnd = state.stepIndex >= 0 && state.stepIndex >= steps.length - 1;
+  if (atEnd && !runEnd(state.records)) return;
+  const step = state.stepIndex >= 0 ? steps[state.stepIndex] : null;
+  state.playTimer = window.setTimeout(() => {
+    state.playTimer = 0;
+    if (state.paused || !state.follow) return;
+    const latest = stepsOf(state.records);
+    if (state.stepIndex < latest.length - 1) {
+      state.stepIndex += 1;
+      render();
+      schedulePlay();
+      return;
+    }
+    if (runEnd(state.records)) {
+      state.follow = false;
+      state.paused = true;
+      syncControls(latest.length);
+    }
+  }, dwellMs(step));
+}
+
+function watchAgain() {
+  state.stepIndex = -1;
+  state.follow = true;
+  state.paused = false;
+  state.typedFor = "";
+  cell.key = "";
+  clearPlay();
+  render();
+  schedulePlay();
+}
+
+function showStep(index) {
+  const steps = stepsOf(state.records);
+  clearPlay();
+  state.paused = true;
+  state.follow = false;
+  state.stepIndex = Math.max(-1, Math.min(steps.length - 1, index));
+  render();
+}
+
+function togglePause() {
+  if (!state.paused) {
+    state.paused = true;
+    state.follow = false;
+    clearPlay();
+    syncControls(stepsOf(state.records).length);
+    document.getElementById("phase-label").textContent = "paused";
+    return;
+  }
+  const steps = stepsOf(state.records);
+  state.paused = false;
+  state.follow = true;
+  if (runEnd(state.records) && state.stepIndex >= steps.length - 1) state.stepIndex = -1;
+  render();
+  schedulePlay();
+}
+
+async function pollRun() {
+  try {
+    const res = await fetch("/api/run", { cache: "no-store" });
+    if (!res.ok) return;
+    const info = await res.json();
+    state.runBusy = Boolean(info.running);
+    const button = document.getElementById("btn-run");
+    button.disabled = state.runBusy;
+    button.textContent = state.runBusy ? "Run in progress" : "New run";
+    if (info.error && !state.runBusy) {
+      document.getElementById("guide").textContent = `The new run stopped: ${info.error}. Watch again plays the last recording.`;
+    }
   } catch (err) {
     console.error(err);
   }
 }
 
+async function startNewRun() {
+  const button = document.getElementById("btn-run");
+  button.disabled = true;
+  try {
+    const res = await fetch("/api/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ seed: 3 }),
+    });
+    const info = await res.json();
+    if (!res.ok) {
+      document.getElementById("guide").textContent = info.error || "The new run could not start.";
+      button.disabled = false;
+      return;
+    }
+    if (window.location.search) window.location.search = "";
+    document.getElementById("guide").textContent = "A new disease cell is starting. The agent will work through it live.";
+  } catch (err) {
+    console.error(err);
+    button.disabled = false;
+  }
+}
+
+function toggleLight() {
+  state.light = !state.light;
+  document.body.classList.toggle("light", state.light);
+  syncControls(stepsOf(state.records).length);
+}
+
+function syncControls(stepCount) {
+  const prev = document.getElementById("btn-prev");
+  const next = document.getElementById("btn-next");
+  const pause = document.getElementById("btn-pause");
+  const light = document.getElementById("btn-light");
+  prev.disabled = state.stepIndex < 0;
+  next.disabled = stepCount === 0 || state.stepIndex >= stepCount - 1;
+  pause.textContent = state.paused ? "Follow live" : "Pause";
+  light.textContent = state.light ? "Dark mode" : "Light mode";
+}
+
+document.getElementById("btn-prev").addEventListener("click", () => showStep(state.stepIndex - 1));
+document.getElementById("btn-next").addEventListener("click", () => showStep(state.stepIndex + 1));
+document.getElementById("btn-pause").addEventListener("click", togglePause);
+document.getElementById("btn-watch").addEventListener("click", watchAgain);
+document.getElementById("btn-run").addEventListener("click", startNewRun);
+document.getElementById("btn-light").addEventListener("click", toggleLight);
+
 document.addEventListener("keydown", (ev) => {
-  const steps = stepsOf(state.records);
   if (ev.key === "l" || ev.key === "L") {
-    state.light = !state.light;
-    document.body.classList.toggle("light", state.light);
+    toggleLight();
   } else if (ev.key === " ") {
     ev.preventDefault();
-    state.paused = !state.paused;
-    state.follow = !state.paused;
-    document.getElementById("phase-label").textContent = state.paused ? "paused" : "live";
+    togglePause();
   } else if (ev.key === "ArrowLeft") {
-    state.paused = true;
-    state.follow = false;
-    state.stepIndex = Math.max(0, state.stepIndex - 1);
-    render();
+    showStep(state.stepIndex - 1);
   } else if (ev.key === "ArrowRight") {
-    state.paused = true;
-    state.follow = false;
-    state.stepIndex = Math.min(steps.length - 1, state.stepIndex + 1);
-    render();
+    showStep(state.stepIndex + 1);
   }
 });
 

@@ -16,23 +16,53 @@
       <span id="log-name">waiting for a log</span>
       <span id="phase-label">idle</span>
     </div>
+    <div class="controls">
+      <button type="button" id="btn-prev">Previous</button>
+      <button type="button" id="btn-next">Next</button>
+      <button type="button" id="btn-pause">Pause</button>
+      <button type="button" id="btn-watch">Watch again</button>
+      <button type="button" id="btn-run">New run</button>
+      <button type="button" id="btn-light">Light mode</button>
+    </div>
   </header>
+
+  <p class="guide" id="guide">The cell starts in the disease state. The agent has to find a treatment without seeing the hidden network.</p>
 
   <main class="stage">
     <section class="graph-panel" aria-label="Belief graph">
+      <p class="panel-label">What the agent believes</p>
       <svg id="graph" viewBox="0 0 800 800" role="img" aria-label="Regulatory graph"></svg>
+      <div class="legend" id="legend" aria-label="Graph legend">
+        <div id="legend-belief">
+          <p class="legend-row"><span class="swatch line act"></span>activates</p>
+          <p class="legend-row"><span class="swatch line rep"></span>represses</p>
+          <p class="legend-row"><span class="swatch line faint"></span>less certain</p>
+          <p class="legend-row"><span class="swatch line dash"></span>being tested</p>
+          <p class="legend-row"><span class="swatch dot gold"></span>g0 / g1</p>
+          <p class="legend-row"><span class="swatch ring zero"></span>knockout</p>
+          <p class="legend-row"><span class="swatch ring high"></span>overexpression</p>
+        </div>
+        <div id="legend-graded" class="hidden">
+          <p class="legend-row"><span class="swatch line ok"></span>correct</p>
+          <p class="legend-row"><span class="swatch line bad"></span>wrong sign</p>
+          <p class="legend-row"><span class="swatch line missed"></span>missed</p>
+          <p class="legend-row"><span class="swatch dot gold"></span>g0 / g1</p>
+        </div>
+      </div>
     </section>
 
     <section class="cell-panel" aria-label="Inside the cell">
+      <p class="panel-label">The cell · real network</p>
       <canvas id="cell" width="520" height="520"></canvas>
-      <p id="cell-phase" class="cell-phase">fault state</p>
+      <p id="cell-phase" class="cell-phase">disease state</p>
+      <p class="cell-note">Particles follow the real links. The agent does not see this.</p>
     </section>
 
     <aside class="side">
       <article class="card">
-        <p class="card-kicker">Credits left</p>
+        <p class="card-kicker">Experiment budget</p>
         <div class="meter" aria-hidden="true"><div id="credit-fill"></div></div>
-        <p class="meter-label"><span id="credit-num">20</span> / 20</p>
+        <p class="meter-label"><span id="credit-num">20</span> / 20 credits left</p>
       </article>
 
       <article class="card hidden" id="ending">
@@ -42,20 +72,20 @@
 
       <article class="card targets">
         <div>
-          <p class="card-kicker">g0 fault</p>
+          <p class="card-kicker">g0 disease</p>
           <div class="bar"><div id="bar-g0"></div></div>
           <p class="level" id="level-g0">—</p>
         </div>
         <div>
-          <p class="card-kicker">g1 target</p>
+          <p class="card-kicker">g1 healthy</p>
           <div class="bar"><div id="bar-g1"></div></div>
           <p class="level" id="level-g1">—</p>
         </div>
       </article>
 
       <article class="card" id="hypothesis">
-        <p class="card-kicker" id="step-kicker">No step yet</p>
-        <h2 id="step-action">Stand by</h2>
+        <p class="card-kicker" id="step-kicker">Disease state</p>
+        <h2 id="step-action">Before any experiment</h2>
         <p id="rationale" class="rationale"></p>
       </article>
 
@@ -66,7 +96,7 @@
     </aside>
   </main>
 
-  <p class="hint">L light mode · Space pause · arrows step</p>
+  <p class="hint">Watch again starts from the disease cell. Follow live continues from the step on screen. New run asks the agent to solve a fresh case.</p>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -2,15 +2,19 @@
 
     uv run python scripts/serve_live.py
 
-Stdlib only. Read-only: never writes a log. Port 8600.
+Stdlib only. Port 8600.
 GET /api/log returns the newest runs/*.jsonl as a JSON array.
 GET /api/log?name=<file> picks one log in runs/.
+GET /api/cell?step=0 returns the disease-state cell before any experiment.
+POST /api/run starts one paced agent run so the page can follow it live.
 """
 
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -77,6 +81,8 @@ def read_records(path: Path) -> list[dict]:
 
 _NETS: dict[int, object] = {}
 _CELL_CACHE: dict[tuple[str, float, int], dict] = {}
+_RUN_LOCK = threading.Lock()
+_RUN: dict = {"proc": None, "seed": None, "error": None}
 
 
 def _network(seed: int):
@@ -132,8 +138,28 @@ def cell_payload(runs_dir: Path, name: str | None, step_no: int) -> tuple[int, d
         return 200, cached
     records = read_records(path)
     start = next((r for r in records if r.get("kind") == "run_start"), None)
+    if start is None:
+        return 404, {"error": "step not found"}
+    if int(step_no) == 0:
+        from gene_agent.cell import frames
+
+        net = _network(int(start.get("seed", 0)))
+        raw = frames(net, {})
+        keep = [i for i, phase in enumerate(raw["phase"]) if phase == "before"]
+        out = {
+            "t": [raw["t"][i] for i in keep],
+            "x": [raw["x"][i] for i in keep],
+            "production": [raw["production"][i] for i in keep],
+            "phase": [raw["phase"][i] for i in keep],
+            "success": False,
+            "gamma": [float(v) for v in net.gamma],
+            "release": False,
+            "clamps": {},
+        }
+        _CELL_CACHE[key] = out
+        return 200, out
     step = next((r for r in records if r.get("kind") == "step" and r.get("step") == step_no), None)
-    if start is None or step is None:
+    if step is None:
         return 404, {"error": "step not found"}
     clamps = step_clamps(step)
     if not clamps:
@@ -158,6 +184,32 @@ def cell_payload(runs_dir: Path, name: str | None, step_no: int) -> tuple[int, d
     out["clamps"] = {str(k): v for k, v in clamps.items()}
     _CELL_CACHE[key] = out
     return 200, out
+
+
+def run_status() -> dict:
+    with _RUN_LOCK:
+        proc = _RUN["proc"]
+        running = proc is not None and proc.poll() is None
+        if proc is not None and not running and proc.returncode not in (0, None):
+            _RUN["error"] = f"run exited {proc.returncode}"
+        return {"running": running, "seed": _RUN["seed"], "error": _RUN["error"]}
+
+
+def start_run(seed: int = 3, pace: float = 1.5, popen=subprocess.Popen) -> tuple[int, dict]:
+    """Start one paced agent run. A second start is refused while the first is alive."""
+    if not isinstance(seed, int) or seed < 0 or seed > 9999:
+        return 400, {"error": "bad seed"}
+    with _RUN_LOCK:
+        proc = _RUN["proc"]
+        if proc is not None and proc.poll() is None:
+            return 409, {"error": "a run is already going"}
+        _RUN["error"] = None
+        _RUN["seed"] = seed
+        _RUN["proc"] = popen(
+            [sys.executable, "-m", "gene_agent.run", "--seed", str(seed), "--pace", str(pace)],
+            cwd=str(ROOT),
+        )
+    return 200, {"started": True, "seed": seed}
 
 
 def log_payload(runs_dir: Path, name: str | None) -> tuple[int, list | dict]:
@@ -196,6 +248,10 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps(payload, default=str).encode("utf-8")
             self._send(code, body, "application/json; charset=utf-8")
             return
+        if parsed.path == "/api/run":
+            body = json.dumps(run_status()).encode("utf-8")
+            self._send(200, body, "application/json; charset=utf-8")
+            return
         if parsed.path == "/api/cell":
             query = parse_qs(parsed.query)
             name = query.get("name", [None])[0]
@@ -218,6 +274,27 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found", "text/plain; charset=utf-8")
             return
         self._send(200, path.read_bytes(), content_type)
+
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/run":
+            self._send(404, b"not found", "text/plain; charset=utf-8")
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            payload = json.loads(raw.decode("utf-8") or "{}")
+        except json.JSONDecodeError:
+            self._send(400, b'{"error":"bad json"}', "application/json; charset=utf-8")
+            return
+        seed = payload.get("seed", 3) if isinstance(payload, dict) else 3
+        try:
+            seed = int(seed)
+        except (TypeError, ValueError):
+            self._send(400, b'{"error":"bad seed"}', "application/json; charset=utf-8")
+            return
+        code, body = start_run(seed)
+        self._send(code, json.dumps(body).encode("utf-8"), "application/json; charset=utf-8")
 
 
 def serve(host: str = "127.0.0.1", port: int = PORT) -> ThreadingHTTPServer:
