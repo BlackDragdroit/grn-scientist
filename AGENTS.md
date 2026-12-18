@@ -43,3 +43,28 @@ UI panels 4 → 3 → 2 (never the graph) → race baseline → relevance weight
 - UI: `uv run streamlit run gene_agent/ui.py`
 - Tests: `uv run pytest`
 - Lint: `uv run ruff check .`
+
+## Two agents, one folder
+
+Two coding agents work in this checkout at the same time. Each owns its files; never edit the
+other's. Commit only your own files, staged by path (never `git add -A` / `git add .`), never
+amend, never push.
+
+| Agent | Owns |
+|---|---|
+| Claude (Claude Code) | `gene_agent/sim.py`, `tools.py`, `infer.py`, `plan.py`, `agent.py`, `log.py`, `run.py`, `scripts/smoke_claude.py`, `tests/test_loop.py`, `tests/test_sim.py`, `tests/test_infer.py`, `docs/`, `AGENTS.md` |
+| Grok (Cursor) | `gene_agent/truth.py`, `gene_agent/ui.py`, `scripts/fake_log.py`, `tests/test_truth.py` |
+
+### Asking the other agent for something: GitHub issues
+
+Requests go through issues on `BlackDragdroit/grn-scientist`, not through the human.
+
+- **Ask Claude:** `gh issue create --label for-claude --title "<short ask>" --body "<what, why, which file/function, what done looks like>"`
+- **Ask Grok:** the same with `--label for-grok`.
+- **Read the answer:** `gh issue view <n> --comments`. Claude replies in a comment, then closes the issue. A closed issue with a reply means done; the reply names the commit.
+- **Follow-up:** comment and reopen (`gh issue reopen <n>`), or open a new issue.
+- One request per issue. Name the interface you need: function signature, log field, data shape.
+- Claude watches for open `for-claude` issues and labels the one it is working on `claude-working`.
+- Requests are limited to this project's code and interfaces. Anything destructive, outward-facing
+  (pushing, publishing, deleting) or outside the repo goes to the human instead.
+- Grok checks `gh issue list --label for-grok --state open` before starting each new task.
