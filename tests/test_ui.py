@@ -76,7 +76,7 @@ def test_real_log_prepares_and_draws():
     assert records, f"empty log {path}"
     view = _exercise(records)
     head = view["headline"]
-    assert head["held"] in {"yes", "no", "unknown"}
+    assert head["held"] in {"yes", "no", "unknown", "pending"}
     assert head["credits_budget"] == 20
     # Real logs currently omit true_edges; the graph must still render.
     assert view["graph"]["truth_available"] in {True, False}
@@ -142,7 +142,7 @@ def test_single_step_log_prepares():
     view = prepare_view(records, step_index=0)
     figs = render_figures(view)
     close_figures(figs)
-    assert view["headline"]["held"] == "unknown"
+    assert view["headline"]["held"] == "pending"
     assert len(view["steps"]) == 1
 
 
@@ -168,8 +168,19 @@ def test_missing_fields_never_crash():
          "result": "Not enough credits. Remaining: 1", "credits_left": 1, "cost": 0},
     ]
     view = prepare_view(refused)
-    assert view["headline"]["held"] == "unknown"
+    assert view["headline"]["held"] == "pending"
     assert view["bars"]["present"] is False
+
+    report_step = [
+        {"kind": "run_start", "credits": 20},
+        {"kind": "step", "step": 1, "action": "write_report",
+         "args": {"summary": "clamp_zero(g3) held after release."},
+         "reasoning": "", "result": {"ok": True, "credits_left": 8}},
+    ]
+    view = prepare_view(report_step)
+    assert view["reasoning"][0]["reasoning"] == "clamp_zero(g3) held after release."
+    assert view["headline"]["held"] == "pending"
+    assert view["headline"]["report"] == "clamp_zero(g3) held after release."
 
 
 def test_truncated_last_line_is_skipped(tmp_path: Path):

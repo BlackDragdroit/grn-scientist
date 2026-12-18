@@ -348,14 +348,42 @@ def draw_f1_figure(
         if len(base["f1_decision"]) == len(base["credits"]):
             ax.plot(base["credits"], base["f1_decision"], linestyle="--", marker="s",
                     label="baseline f1_decision", color="#e45756")
-    ax.set_xlabel("credits spent")
-    ax.set_ylabel("F1")
+    ax.set_xlabel("credits spent", fontsize=13)
+    ax.set_ylabel("F1 (display only, agent never sees it)", fontsize=13)
+    ax.tick_params(labelsize=11)
     ax.set_xlim(left=0)
     ax.set_ylim(0, 1.05)
     if ax.lines:
         ax.legend(loc="lower right", fontsize=8)
     fig.tight_layout()
     return fig
+
+
+def _step_reasoning(step: dict[str, Any]) -> str:
+    """Reasoning text. write_report often has no rationale; the summary is the payoff."""
+    text = str(step.get("reasoning") or "").strip()
+    if text:
+        return text
+    if step.get("action") != "write_report":
+        return ""
+    result = step.get("result")
+    if isinstance(result, dict):
+        text = str(result.get("summary") or result.get("report") or "").strip()
+        if text:
+            return text
+    args = step.get("args")
+    if isinstance(args, dict):
+        return str(args.get("summary") or "").strip()
+    return ""
+
+
+def report_text(steps: list[dict[str, Any]], end: dict[str, Any] | None) -> str:
+    if end and end.get("report"):
+        return str(end["report"]).strip()
+    for step in reversed(steps):
+        if step.get("action") == "write_report":
+            return _step_reasoning(step)
+    return ""
 
 
 def reasoning_stream(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -365,7 +393,7 @@ def reasoning_stream(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
         rows.append({
             "step": step.get("step"),
             "action": step.get("action") or "?",
-            "reasoning": step.get("reasoning") or "",
+            "reasoning": _step_reasoning(step),
             "cost": step.get("cost"),
             "credits_left": step.get("credits_left"),
         })
@@ -445,6 +473,21 @@ def intervention_bars(
     }
 
 
+def draw_target_figure(bars: dict[str, Any]) -> plt.Figure | None:
+    """g0/g1 only: the readout the intervention is judged on."""
+    if not bars.get("present"):
+        return None
+    slim = dict(bars)
+    slim["names"] = list(bars["names"][:2])
+    for key in ("before", "after", "released_after"):
+        values = bars.get(key)
+        slim[key] = None if values is None else list(values[:2])
+    fig = draw_intervention_figure(slim)
+    if fig is not None:
+        fig.axes[0].set_title("g0 / g1", fontsize=14)
+    return fig
+
+
 def draw_intervention_figure(bars: dict[str, Any]) -> plt.Figure | None:
     if not bars.get("present"):
         return None
@@ -468,10 +511,11 @@ def draw_intervention_figure(bars: dict[str, Any]) -> plt.Figure | None:
         plt.close(fig)
         return None
     ax.set_xticks(x)
-    ax.set_xticklabels(names, rotation=0)
+    ax.set_xticklabels(names, rotation=0, fontsize=11)
     ax.axhline(0, color="#333333", linewidth=0.6)
-    ax.legend(fontsize=8)
-    ax.set_ylabel("signal")
+    ax.legend(fontsize=11)
+    ax.set_ylabel("signal", fontsize=13)
+    ax.tick_params(labelsize=11)
     fig.tight_layout()
     return fig
 
@@ -483,7 +527,7 @@ def headline(records_or_split: list[dict[str, Any]] | dict[str, Any]) -> dict[st
     start, end, steps = parts["start"], parts["end"], parts["steps"]
     budget = budget_of(start)
 
-    held: str = "unknown"
+    held: str = "pending" if end is None and steps else "unknown"
     last = last_intervention(steps)
     if last is not None and isinstance(last.get("result"), dict):
         success = last["result"].get("success")
@@ -533,6 +577,7 @@ def headline(records_or_split: list[dict[str, Any]] | dict[str, Any]) -> dict[st
         "seconds": seconds,
         "finished": end is not None,
         "n_steps": len(steps),
+        "report": report_text(steps, end),
     }
 
 
@@ -582,6 +627,7 @@ def render_figures(view: dict[str, Any]) -> dict[str, Any]:
     figs = {
         "network": draw_network_figure(view["graph"], view["names"]),
         "f1": draw_f1_figure(view["steps"], view["start"]),
+        "targets": draw_target_figure(view["bars"]),
         "intervention": draw_intervention_figure(view["bars"]),
     }
     return figs
@@ -658,6 +704,8 @@ def main() -> None:
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Intervention held", head["held"])
+    if head.get("report"):
+        st.write(head["report"])
     used = head["credits_used"]
     budget = head["credits_budget"]
     c2.metric("Credits used", "unknown" if used is None else f"{_fmt(used)} / {budget}")
@@ -707,6 +755,10 @@ def main() -> None:
             st.success("Last intervention held after release.")
         elif held is False:
             st.error("Last intervention did not hold.")
+        fig_targets = draw_target_figure(bars)
+        if fig_targets is not None:
+            st.pyplot(fig_targets, clear_figure=True, width="stretch")
+            plt.close(fig_targets)
         fig_bar = draw_intervention_figure(bars)
         if fig_bar is not None:
             st.pyplot(fig_bar, clear_figure=True, width="stretch")
