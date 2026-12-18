@@ -61,11 +61,11 @@ def test_unknown_node_costs_nothing(paid_tool):
     assert out.is_error and s.credits == tools.BUDGET
 
 
-def test_schemas_use_input_schema_and_require_rationale_when_paid(paid_tool):
+def test_schemas_use_input_schema_and_require_rationale(paid_tool):
     by_name = {t["name"]: t for t in tool_schemas()}
     assert all("input_schema" in t and "parameters" not in t for t in by_name.values())
     assert "rationale" in by_name["probe"]["input_schema"]["required"]
-    assert "rationale" not in by_name["list_nodes"]["input_schema"]["required"]
+    assert "rationale" in by_name["list_nodes"]["input_schema"]["required"]  # free tools too (#14)
 
 
 def test_loop_logs_every_call_and_finishes(tmp_path, paid_tool):
