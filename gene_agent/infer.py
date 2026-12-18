@@ -141,34 +141,72 @@ def _most_likely_local(P: np.ndarray) -> np.ndarray:
     return W
 
 
-def score_candidates(P: np.ndarray, rng: np.random.Generator, k: int = 10) -> list[dict[str, Any]]:
-    """Rank clamp experiments by predicted-outcome spread across sampled networks, per credit.
+def _reach_fraction(samples: np.ndarray) -> np.ndarray:
+    """For each node, the fraction of sampled networks where it has a path into g0/g1."""
+    k, n, _ = samples.shape
+    frac = np.zeros(n)
+    for W in samples:
+        frac[list(_reach_targets(W))] += 1.0
+    return frac / k
 
-    Relevance: nodes on paths into g0/g1 under the most-likely posterior network count more.
+
+def score_candidates(P: np.ndarray, rng: np.random.Generator, k: int = 10,
+                     history: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Rank experiments by how much the predicted decision (g0/g1, and whether the system
+    flips) disagrees across sampled networks, weighted toward nodes that can reach the
+    targets, divided by cost. Exact repeats of an experiment already in history are discounted.
     """
     P = np.asarray(P, float)
     n = P.shape[0]
     samples = sample_networks(P, rng, k)
-    ml = _most_likely_local(P)
-    relevant = _reach_targets(ml)
+    reach = _reach_fraction(samples)
     cands = _candidate_list()
     clamp_sets = [c["clamps"] for c in cands]
 
     preds = np.zeros((k, len(cands), n))
+    flips = np.zeros((k, len(cands)))
     for s, W in enumerate(samples):
         net = sim.nominal_network(W)
         x0 = sim.fault_state(net)
         X0 = np.repeat(x0[None, :], len(cands), axis=0)
-        preds[s] = sim.steady_state_batch(net, X0, clamp_sets)
+        after = sim.steady_state_batch(net, X0, clamp_sets)
+        released = sim.steady_state_batch(net, after, [None] * len(cands))
+        preds[s] = released
+        flips[s] = ((released[:, 1] > 2 * released[:, 0])
+                    & ((released[:, 1] - released[:, 0]) > 6 * sim.SIGMA))
 
-    spread = preds.std(axis=0).mean(axis=1)  # (n_cands,)
+    # Decision spread: g0/g1 after release, plus disagreement on whether the system flipped.
+    decision = preds[:, :, [0, 1]].std(axis=0).mean(axis=1) + 2.0 * flips.std(axis=0)
+
+    base, _ = _baseline(history or [])
+    probed: set[int] = set()
+    seen: set[tuple[str, str]] = set()
+    for h in history or []:
+        clamps = h.get("clamps") or {}
+        if len(clamps) == 1 and h.get("kind") in ("clamp_zero", "clamp_high", "time_series"):
+            j, lvl = next(iter(clamps.items()))
+            probed.add(int(j))
+            seen.add((h["kind"], f"g{int(j)}"))
+
     ranked = []
-    for c, sp in zip(cands, spread):
+    for c, dec in zip(cands, decision):
         j = int(c["args"]["node"][1:])
-        rel = 1.5 if j in relevant else 1.0
-        # entropy of outgoing edges from j: uncertain sources are worth probing
-        out_h = float(np.mean([_entropy(P[i, j]) for i in range(n) if i != j]))
-        score = float(sp * rel * (0.5 + out_h) / c["cost"])
+        # Edges out of j that land on a node which can reach the targets, weighted by uncertainty.
+        info = 0.0
+        for i in range(n):
+            if i == j:
+                continue
+            info += _entropy(P[i, j]) * (0.15 + float(reach[i]))
+        rel = 0.2 + float(reach[j])
+        # Prefer the clamp direction that actually moves j from the measured baseline.
+        move = 1.0
+        if base is not None:
+            level = 0.0 if c["tool"] == "clamp_zero" else sim.X_MAX
+            move = 0.15 + abs(float(_hill_act(level) - _hill_act(base[j])))
+        novelty = 1.35 if j not in probed else 0.7
+        score = float((0.55 * info + dec) * rel * move * novelty / c["cost"])
+        if (c["tool"], c["args"]["node"]) in seen:
+            score *= 0.25
         ranked.append({"tool": c["tool"], "args": c["args"], "cost": c["cost"],
                        "score": round(score, 4)})
     ranked.sort(key=lambda r: r["score"], reverse=True)

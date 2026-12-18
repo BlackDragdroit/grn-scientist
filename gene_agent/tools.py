@@ -494,7 +494,8 @@ def _register_belief_tools() -> None:
         return infer.beliefs_summary(infer.posterior(state.history, state.n_nodes), state.history)
 
     def score_candidates(state: State) -> dict[str, Any]:
-        ranked = infer.score_candidates(infer.posterior(state.history, state.n_nodes), state.rng)
+        ranked = infer.score_candidates(infer.posterior(state.history, state.n_nodes), state.rng,
+                                        history=state.history)
         return {"candidates": ranked[:8],
                 "note": "Higher score = more disagreement among networks still consistent with "
                         "the experiments, weighted toward paths into the target nodes, per credit."}
