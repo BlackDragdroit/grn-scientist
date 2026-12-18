@@ -68,10 +68,26 @@ def _clamp_arrays(n: int, clamps: dict[int, float] | None) -> tuple[np.ndarray, 
 
 def steady_state(net: Network, x0, clamps: dict[int, float] | None = None) -> np.ndarray:
     """Noise-free: integrate from x0 with clamped nodes held until max|dx/dt| < TOL."""
+    return steady_state_batch(net, np.asarray(x0, float)[None, :], [clamps])[0]
+
+
+def steady_state_batch(net: Network, X0, clamps_list: list[dict[int, float] | None]) -> np.ndarray:
+    """steady_state for many initial conditions / clamp sets of one network at once.
+
+    X0: (C, n). Returns (C, n). Stops when every row has max|dx/dt| < TOL (or the step cap).
+    """
     act, rep, Kn, nh = net.terms()
-    free, level = _clamp_arrays(net.n_nodes, clamps)
-    x = np.asarray(x0, float) * free + level
+    X0 = np.asarray(X0, float)
+    C, n = X0.shape
+    free = np.ones((C, n))
+    level = np.zeros((C, n))
+    for c, clamps in enumerate(clamps_list):
+        for i, v in (clamps or {}).items():
+            free[c, int(i)] = 0.0
+            level[c, int(i)] = float(v)
+    x = X0 * free + level
     step = DT * free
+    dx = np.zeros_like(x)
     for _ in range(MAX_STEPS // CHECK_EVERY):
         for _ in range(CHECK_EVERY):
             dx = _rhs(x, act, rep, Kn, nh, net.beta, net.gamma)
@@ -153,6 +169,19 @@ def intervene(net: Network, clamps: dict[int, float]) -> dict[str, Any]:
         "released_after": released.tolist(),
         "success": in_target(released),
     }
+
+
+def nominal_network(W) -> Network:
+    """A signed structure with the agent's default parameters (issue #4).
+
+    Used by infer.py and plan.py so sampled-network predictions agree. Hidden networks
+    have per-edge K, n_hill and per-node beta/gamma; this mismatch is intentional.
+    """
+    W = np.asarray(W, dtype=int)
+    n = W.shape[0]
+    beta = np.full(n, 3.0)
+    beta[list(TARGETS)] = 3.5
+    return Network(n, W.copy(), beta, np.ones(n), np.ones((n, n)), np.full((n, n), 2.0))
 
 
 # --- generation ----------------------------------------------------------------------------

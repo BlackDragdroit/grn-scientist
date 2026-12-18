@@ -19,9 +19,12 @@ import time
 from typing import Any
 
 import anthropic
+import numpy as np
 
+from gene_agent.infer import posterior
 from gene_agent.log import EventLog
 from gene_agent.tools import COST, State, run_tool, tool_schemas
+from gene_agent.truth import f1_decision, f1_global, most_likely
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
 MAX_TURNS = 50
@@ -113,10 +116,15 @@ def run_agent(
             why = str(args.pop("rationale", "") or "").strip() or reasoning
             out = run_tool(state, block.name, args)
             step += 1
+            P = posterior(state.history, state.n_nodes)
+            W_est = most_likely(P, state.n_nodes)
             log.step(
                 step=step, turn=turns, action=block.name, args=args,
                 cost=out.cost, credits_left=state.credits, reasoning=why,
                 phase=state.phase, result=out.content,
+                edge_posterior=np.round(P, 3).tolist(),
+                f1_global=round(f1_global(W_est, state.net.W), 3),
+                f1_decision=round(f1_decision(W_est, state.net.W), 3),
             )
             if echo:
                 _echo(step, block.name, args, out.cost, state.credits, why)

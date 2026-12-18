@@ -481,3 +481,36 @@ register(Tool(
     cost_key="apply_intervention",
     validate=_validate_clamps,
 ))
+
+
+def _register_belief_tools() -> None:
+    """Free tools that read the posterior. Imported last to avoid a cycle with infer.py."""
+    from gene_agent import infer
+
+    def get_beliefs(state: State) -> dict[str, Any]:
+        return infer.beliefs_summary(infer.posterior(state.history, state.n_nodes), state.history)
+
+    def score_candidates(state: State) -> dict[str, Any]:
+        ranked = infer.score_candidates(infer.posterior(state.history, state.n_nodes), state.rng)
+        return {"candidates": ranked[:8],
+                "note": "Higher score = more disagreement among networks still consistent with "
+                        "the experiments, weighted toward paths into the target nodes, per credit."}
+
+    register(Tool(
+        name="get_beliefs",
+        description=("Current beliefs about the network from experiments so far: the most likely "
+                     "signed edges and the edges that are still uncertain. Free."),
+        properties={},
+        fn=get_beliefs,
+    ))
+    register(Tool(
+        name="score_candidates",
+        description=("Rank unused clamp experiments by how much they would reduce uncertainty "
+                     "that matters for the intervention, per credit. Free. Use it to choose the "
+                     "next experiment."),
+        properties={},
+        fn=score_candidates,
+    ))
+
+
+_register_belief_tools()

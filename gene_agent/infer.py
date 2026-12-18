@@ -1,1 +1,205 @@
-"""Posterior over network structure: P[i, j] = [p_act, p_rep, p_none], plus score_candidates."""
+"""Posterior over network structure: P[i, j] = [p_act, p_rep, p_none], plus score_candidates.
+
+The LLM never sees this module's arithmetic. posterior() is a pure function of state.history.
+SIGMA is imported from sim (single source). Sampled networks use sim.nominal_network.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+
+from gene_agent import sim
+from gene_agent.tools import COST, N_NODES
+
+PRIOR = (0.1, 0.1, 0.8)  # p_act, p_rep, p_none
+FLOOR = 0.02
+# Nominal Hill occupancy used only to predict the *direction and scale* of a clamp.
+_HILL_K = 1.0
+_HILL_N = 2.0
+_GAIN = 2.0          # occupancy change -> expected level change
+_MIN_DOCC = 0.08     # skip a clamp that barely changes the source occupancy
+N_CANDIDATE_NODES = range(2, N_NODES)
+
+
+def _hill_act(x: np.ndarray | float) -> np.ndarray | float:
+    x = np.maximum(x, 0.0)
+    return x ** _HILL_N / (_HILL_K ** _HILL_N + x ** _HILL_N)
+
+
+def _as_values(h: dict[str, Any]) -> np.ndarray:
+    return np.asarray(h["values"], float)
+
+
+def _baseline(history: list[dict[str, Any]]) -> tuple[np.ndarray | None, int]:
+    reads = [_as_values(h) for h in history if h.get("kind") == "measure"]
+    if not reads:
+        return None, 0
+    return np.mean(reads, axis=0), len(reads)
+
+
+def _update_row(row: np.ndarray, obs: float, pred: np.ndarray, sd: float) -> np.ndarray:
+    like = np.exp(-0.5 * ((obs - pred) / sd) ** 2)
+    out = row * like
+    s = out.sum()
+    out = out / s if s > 0 else np.array(PRIOR, float)
+    # Clip-and-renormalise can drop a channel back under FLOOR; iterate until it sticks.
+    for _ in range(8):
+        out = np.maximum(out, FLOOR)
+        out = out / out.sum()
+        if np.all(out >= FLOOR - 1e-15):
+            break
+    return out
+
+
+def posterior(history: list[dict[str, Any]], n: int = N_NODES) -> np.ndarray:
+    """P[i, j] = [p_act, p_rep, p_none] from experiment history. Diagonal is 'none'."""
+    P = np.broadcast_to(np.asarray(PRIOR, float), (n, n, 3)).copy()
+    base, k = _baseline(history)
+    base_sd = sim.SIGMA / np.sqrt(k) if k else sim.SIGMA
+
+    for h in history:
+        clamps = {int(j): float(v) for j, v in (h.get("clamps") or {}).items()}
+        if not clamps:
+            continue
+        x = _as_values(h)
+        if h.get("kind") == "time_series" and h.get("pre") is not None:
+            b = np.asarray(h["pre"], float)
+            sd = float(np.hypot(h.get("values_sd", sim.SIGMA), sim.SIGMA))
+        else:
+            if base is None:
+                continue
+            b = base
+            sd = float(np.hypot(h.get("values_sd", sim.SIGMA), base_sd))
+
+        held = set(clamps)
+        for j, level in clamps.items():
+            if j >= n:
+                continue
+            d_act = float(_hill_act(level) - _hill_act(b[j]))
+            d_rep = -d_act  # repressor occupancy is 1 - activator occupancy
+            if max(abs(d_act), abs(d_rep)) < _MIN_DOCC:
+                continue
+            pred = np.array([_GAIN * d_act, _GAIN * d_rep, 0.0])
+            for i in range(n):
+                if i == j or i in held:
+                    continue
+                P[i, j] = _update_row(P[i, j], float(x[i] - b[i]), pred, sd)
+
+    for i in range(n):
+        P[i, i] = (0.0, 0.0, 1.0)
+    return P
+
+
+def sample_networks(P: np.ndarray, rng: np.random.Generator, k: int) -> np.ndarray:
+    """k signed networks, each edge drawn independently from its posterior row."""
+    P = np.asarray(P, float)
+    n = P.shape[0]
+    u = rng.random((k, n, n))
+    c0 = P[:, :, 0]
+    c1 = c0 + P[:, :, 1]
+    W = np.where(u < c0, 1, np.where(u < c1, -1, 0)).astype(int)
+    idx = np.arange(n)
+    W[:, idx, idx] = 0
+    return W
+
+
+def _entropy(row: np.ndarray) -> float:
+    p = np.clip(row, 1e-12, 1.0)
+    return float(-(p * np.log(p)).sum())
+
+
+def _reach_targets(W: np.ndarray, targets: tuple[int, ...] = (0, 1)) -> set[int]:
+    """Nodes that have a directed path into a target (or are a target)."""
+    found = set(targets)
+    frontier = list(found)
+    while frontier:
+        i = frontier.pop()
+        for j in np.nonzero(W[i])[0]:
+            if int(j) not in found:
+                found.add(int(j))
+                frontier.append(int(j))
+    return found
+
+
+def _candidate_list() -> list[dict[str, Any]]:
+    out = []
+    for j in N_CANDIDATE_NODES:
+        name = f"g{j}"
+        out.append({"tool": "clamp_zero", "args": {"node": name}, "cost": COST["clamp_zero"],
+                    "clamps": {j: 0.0}})
+        out.append({"tool": "clamp_high", "args": {"node": name}, "cost": COST["clamp_high"],
+                    "clamps": {j: sim.X_MAX}})
+    return out
+
+
+def _most_likely_local(P: np.ndarray) -> np.ndarray:
+    signs = np.array([1, -1, 0])
+    W = signs[np.asarray(P).argmax(-1)].astype(int)
+    np.fill_diagonal(W, 0)
+    return W
+
+
+def score_candidates(P: np.ndarray, rng: np.random.Generator, k: int = 10) -> list[dict[str, Any]]:
+    """Rank clamp experiments by predicted-outcome spread across sampled networks, per credit.
+
+    Relevance: nodes on paths into g0/g1 under the most-likely posterior network count more.
+    """
+    P = np.asarray(P, float)
+    n = P.shape[0]
+    samples = sample_networks(P, rng, k)
+    ml = _most_likely_local(P)
+    relevant = _reach_targets(ml)
+    cands = _candidate_list()
+    clamp_sets = [c["clamps"] for c in cands]
+
+    preds = np.zeros((k, len(cands), n))
+    for s, W in enumerate(samples):
+        net = sim.nominal_network(W)
+        x0 = sim.fault_state(net)
+        X0 = np.repeat(x0[None, :], len(cands), axis=0)
+        preds[s] = sim.steady_state_batch(net, X0, clamp_sets)
+
+    spread = preds.std(axis=0).mean(axis=1)  # (n_cands,)
+    ranked = []
+    for c, sp in zip(cands, spread):
+        j = int(c["args"]["node"][1:])
+        rel = 1.5 if j in relevant else 1.0
+        # entropy of outgoing edges from j: uncertain sources are worth probing
+        out_h = float(np.mean([_entropy(P[i, j]) for i in range(n) if i != j]))
+        score = float(sp * rel * (0.5 + out_h) / c["cost"])
+        ranked.append({"tool": c["tool"], "args": c["args"], "cost": c["cost"],
+                       "score": round(score, 4)})
+    ranked.sort(key=lambda r: r["score"], reverse=True)
+    return ranked
+
+
+def beliefs_summary(P: np.ndarray, history: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Compact view of the posterior for the agent: likely edges + remaining uncertainty."""
+    P = np.asarray(P, float)
+    n = P.shape[0]
+    W = _most_likely_local(P)
+    edges = []
+    uncertain = []
+    for i in range(n):
+        for j in range(n):
+            if i == j:
+                continue
+            sign = int(W[i, j])
+            if sign:
+                edges.append({"from": f"g{j}", "to": f"g{i}",
+                              "sign": "activates" if sign > 0 else "represses",
+                              "p": round(float(P[i, j, 0 if sign > 0 else 1]), 2)})
+            elif P[i, j, 2] < 0.7:
+                uncertain.append({"from": f"g{j}", "to": f"g{i}",
+                                  "p_act": round(float(P[i, j, 0]), 2),
+                                  "p_rep": round(float(P[i, j, 1]), 2)})
+    edges.sort(key=lambda e: -e["p"])
+    uncertain.sort(key=lambda e: -(e["p_act"] + e["p_rep"]))
+    return {
+        "n_experiments": 0 if history is None else len(history),
+        "most_likely_edges": edges[:24],
+        "uncertain_edges": uncertain[:12],
+        "note": "Edges the current experiments support. Uncertain edges still have live alternatives.",
+    }
