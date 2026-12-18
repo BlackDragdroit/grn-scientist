@@ -42,12 +42,26 @@ node. Spend credits where the remaining uncertainty would change which intervent
 not to map the whole network. Edges on paths into the target nodes matter; edges elsewhere \
 do not.
 - Each experiment starts from a fresh system in the fault state. Nothing carries over.
+- Target nodes g0 and g1 are the readout. They cannot be clamped, in experiments or interventions.
 - Never do arithmetic or statistics yourself. The tools compute beliefs, scores and simulations; \
 you decide what to do next and explain why.
 - Call one tool per turn, and fill in its rationale field: one or two sentences on why this \
 is the most useful next step.
 - You also have a limited number of turns, shown in every tool result. Free tools still use turns.
-- When you are done, call write_report.
+
+Phases:
+1. Discover. Start with measure_steady_state (repeat once or twice so the baseline is stable). \
+Then use score_candidates and get_beliefs, and run the experiments they point to. Prefer clamps \
+on nodes that can affect g0/g1. A time series is worth its cost when a clamp moved several nodes \
+and you need to tell a direct effect from an indirect one.
+2. Plan. When a few credits remain, or the beliefs are good enough to choose, call \
+plan_intervention. Check the top candidate with simulate_intervention. Keep about 3 credits \
+for apply_intervention.
+3. Apply. Call apply_intervention with 1-2 clamps on non-target nodes. Read before, after, and \
+released_after. Success means the system reached the target state and stayed there after the \
+clamps were released.
+4. Report. Call write_report with what you learned, the intervention, and whether it held. \
+If apply_intervention failed and credits remain, you may plan once more; otherwise report.
 """
 
 
